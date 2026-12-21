@@ -1,34 +1,67 @@
-"""Gemini-powered summarizer and rule-based fallback for vLLM & SGLang digests."""
+"""Gemini-powered dual summarizer (concise ranked Feishu brief + full detailed report)."""
 
 from __future__ import annotations
 
 import logging
+import re
 import time
-from collections import defaultdict
-from typing import Sequence
+from dataclasses import dataclass
 
 from digest.github_fetcher import CommunityItem
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_INSTRUCTION = """你是一位资深大模型推理系统架构师，长期深度跟踪 vLLM 和 SGLang 社区演进。
-你的任务是根据提供的 GitHub PR 和 RFC/Issue 原始信息，为工程团队撰写一份高信息密度、结构清晰的中文社区技术优化总结（每周三、周五定期推送），用于直接渲染在飞书卡片（Card JSON 2.0 Markdown）中。
+BRIEF_START = "<<<BRIEF_START>>>"
+BRIEF_END = "<<<BRIEF_END>>>"
+DETAIL_START = "<<<DETAIL_START>>>"
+DETAIL_END = "<<<DETAIL_END>>>"
 
-输出要求：
-1. **精准筛选与去噪**：
-   - 重点提炼：RFC/架构设计提案、推理性能优化（吞吐/延迟/显存）、Kernel/Attention（FlashAttention/FlashInfer/MLA/Triton/CUDA Graph）、调度与批处理、KV Cache/Prefix Caching/HiCache、PD 分离、投机解码（EAGLE/MTP）、量化（FP8/FP4/INT4）、MoE/EP/分布式并行、重要新模型或新硬件（Blackwell/Hopper/ROCm/TPU 等）支持。
-   - 忽略或合并次要 bugfix、纯测试、文档小修。如果某些小 PR 同属一个主题，可以合并概括。
-2. **格式严格适配飞书 Markdown 卡片**：
-   - 使用 `###` 二级/三级标题、无序列表 `- `、加粗 `**...**` 和行内链接 `[#编号](URL)`。
-   - 不要使用 Markdown 表格（移动端飞书卡片易错位），不要输出原始 HTML 标签（如 `<div>`/`<br>`），不要输出最外层 ```markdown 代码块。
-   - 每一条必须附带准确的原始 PR/Issue 编号与可点击链接，严禁编造链接或性能数据；如原文提供了 benchmark 收益（如吞吐提升 X%、延迟降低 Y ms），务必明确列出。
-3. **固定输出结构**：
-   - `### 🔥 本期核心看点`：精选 3~5 条跨社区最值得关注的重磅优化或 RFC（每条 1~2 句话直击本质）。
-   - `### 🚀 vLLM 社区动态`：按 **RFC / 架构演进**、**性能与 Kernel 优化**、**特性与生态扩展** 分组（没有内容的分组可省略）。
-   - `### ⚡ SGLang 社区动态`：同上结构。
-   - `### 🧭 社区趋势与对比观察`：2~3 条简短点评，指出两社区本期重合发力点或差异化路线。
-4. 控制整体篇幅精炼可读（建议 1400~2800 中文字左右），避免空话套话，直接讲清楚「改了什么、核心原理、预期收益」。
+SYSTEM_INSTRUCTION = """你是一位资深 AI 芯片推理软件栈架构师，核心目标是**优化自研 AI 芯片上 vLLM 和 SGLang 的推理加速效果**。
+请根据提供的 vLLM 和 SGLang 最新 PR / RFC 原始信息，严格围绕「对自研芯片推理加速的参考与落地价值」进行**优先级排序**，并一次性输出两个版本：
+1. **精简速览版**（用于飞书卡片群推送，一眼看清排序、收益与结论）
+2. **完整深度报告**（用于 GitHub Markdown 归档，供感兴趣的工程师点击链接深入阅读）
+
+---
+### 排序与分级标准（务必严格按优先级从高到低编号 `1.` `2.` `3.` ... 排序）
+- **P0（最高优先 · 直接可迁移）**：硬件无关的调度/批处理/Host CPU 去气泡优化、投机解码（MTP/EAGLE/DFlash）算法与图执行优化、KV Cache/Prefix Caching/HiCache/Mamba 状态管理、PD 分离与跨硬件通信（如 Mooncake）、多模态前处理瓶颈消除、以及明确面向非 CUDA 平台的架构 RFC。这些优化可直接移植或指导自研芯片软件栈。
+- **P1（高价值借鉴 · 算子与量化范式）**：低比特量化（FP8/MXFP8/NVFP4/MXFP4/INT4）、算子融合（RMSNorm+Quant、Attention/MLA/Split-KV 裁剪、MoE 动态 Tile 策略）、图捕获与显存管理模式。虽可能首发于 NVIDIA/AMD，但底层设计思路对自研芯片 Kernel 与编译器极具借鉴价值。
+- **P2（生态跟踪）**：单一竞品芯片局部调优参数、特定新模型接入、CPU 路径或早期探索型 Roadmap。
+
+---
+### 严格输出格式（必须包含以下两组起止标记，不要输出最外层 ```markdown 围栏）
+
+<<<BRIEF_START>>>
+（本段直接渲染在飞书 Card JSON 2.0 Markdown 中，总字数严格控制在 **650~1100 中文字** 以内，保证单屏精炼可读！）
+- 开头用 1 句简短总评概括本期最值得自研芯片团队关注的 1~2 个方向。
+- 按优先级从高到低列出 **Top 6~10 项**最关键优化（跨 vLLM 与 SGLang 统一排名，不要按仓库拆散排序！），每条严格控制在 **1~2 行**：
+  - 使用飞书标签标明优先级与来源：`<text_tag color='red'>P0</text_tag>` / `<text_tag color='orange'>P1</text_tag>` / `<text_tag color='blue'>P2</text_tag>`，紧跟 `[vLLM]` 或 `[SGLang]`、简短中文标题与原始链接 `[#编号](URL)`。
+  - 一句话说清核心优化点及对自研芯片的借鉴意义。
+  - **【强制高亮规则】**：凡是原文有明确量化性能收益（如吞吐提升、延迟/TTFT/TPOT 降低、加速倍数、显存下降、kernel 启动次数减少、指令数缩减），**必须**使用 `<font color='red'>**具体性能收益**</font>` 加粗标红醒目呈现！无实测数字的架构/RFC 则不要编造数字，可用 `<font color='blue'>**架构参考**</font>` 或省略。
+  - 示例行格式：
+    `1. <text_tag color='red'>P0</text_tag> **[vLLM]** GDN 混合批次切片解锁融合 MTP 解码 ([#71075](https://...)) — 消除 gather/scatter，实测 <font color='red'>**吞吐 +11.68% / TPOT -11.15%**</font>，可直接借鉴用于自研芯片混合 batch 调度。`
+- 不要在 BRIEF 段使用 Markdown 表格或除 `<font>` / `<text_tag>` 外的 HTML 标签。
+<<<BRIEF_END>>>
+
+<<<DETAIL_START>>>
+（本段保存为标准 GitHub Markdown 文件 `reports/YYYY-MM-DD.md`，**不要使用 `<font>` 或 `<text_tag>` 标签**，使用标准 Markdown 标题、加粗、列表与表格！）
+1. `# vLLM & SGLang 社区推理优化深度报告（YYYY-MM-DD）`
+2. `## 📊 优先级总览表`：用 Markdown 表格按与精简版**完全一致的编号和顺序**列出所有入选优化（列：排名 | 优先级 | 社区 | 优化主题 & PR/RFC | 实测性能收益 | 自研芯片迁移价值）。
+3. `## 🎯 逐项深度拆解（按自研芯片加速优先级排序）`：
+   - 按 `### P0 · 直接可迁移（框架/调度/Host/投机/KV）`、`### P1 · 算子融合与低比特量化借鉴`、`### P2 · 生态与模型动态` 分组，保留统一编号 `1.` `2.` ...
+   - 每条详写：**PR/Issue 链接与状态**、**核心改动与底层原理**、**实测性能收益（加粗列出原文 benchmark）**、**自研芯片落地/适配建议**（具体指出需要软件栈/编译器/Kernel/Runtime 做什么）。
+4. `## 🧭 两社区演进趋势与自研芯片行动建议`：3~4 条面向自研芯片团队的阶段性技术判断与建议。
+<<<DETAIL_END>>>
+
+严禁编造任何 PR 编号、链接或性能数据；所有数据必须严格忠实于输入材料。
 """
+
+
+@dataclass(frozen=True)
+class DigestResult:
+    """Both the concise ranked Feishu brief and the full detailed GitHub report."""
+
+    brief_md: str
+    detail_md: str
 
 
 def format_items_for_prompt(
@@ -76,59 +109,161 @@ def format_items_for_prompt(
     return "\n".join(lines).strip()
 
 
+def _infer_priority(item: CommunityItem) -> tuple[str, str]:
+    """Heuristic P0/P1/P2 classifier for rule-based fallback mode."""
+    text = f"{item.title} {' '.join(item.labels)}".lower()
+    p0_signals = (
+        "rfc",
+        "scheduler",
+        "batch",
+        "speculative",
+        "mtp",
+        "eagle",
+        "dflash",
+        "dspark",
+        "kv",
+        "offload",
+        "hicache",
+        "radix",
+        "mooncake",
+        "disaggregat",
+        "mamba",
+        "vmm",
+        "rust",
+        "host cpu",
+        "bubble",
+    )
+    p1_signals = (
+        "kernel",
+        "perf",
+        "fp8",
+        "fp4",
+        "mxfp",
+        "nvfp4",
+        "int4",
+        "quant",
+        "moe",
+        "humming",
+        "flashmla",
+        "flashinfer",
+        "fa4",
+        "triton",
+        "tile",
+        "fuse",
+        "attention",
+    )
+    if any(k in text for k in p0_signals):
+        return ("P0", "red")
+    if any(k in text for k in p1_signals):
+        return ("P1", "orange")
+    return ("P2", "blue")
+
+
+PERF_METRIC_RE = re.compile(
+    r"([+-]?\d+(?:\.\d+)?%|\d+(?:\.\d+)?\s*(?:x|×)|"
+    r"\d+(?:\.\d+)?\s*(?:ms|s|µs|us|GiB|GB|MiB)\s*(?:->|→|to)\s*\d+(?:\.\d+)?\s*(?:ms|s|µs|us|GiB|GB|MiB))",
+    re.IGNORECASE,
+)
+
+
 def build_fallback_digest(
     items_by_repo: dict[str, list[CommunityItem]],
     *,
     date_label: str,
     lookback_hours: int,
-) -> str:
-    """Generate a deterministic Markdown digest without calling an LLM."""
-    sections: list[str] = [
-        f"### 📌 数据概览（过去 {lookback_hours} 小时 · 规则汇总模式）",
-    ]
-    total = sum(len(v) for v in items_by_repo.values())
-    if total == 0:
-        sections.append(f"- {date_label} 过去 {lookback_hours} 小时内未检索到显著优化 PR 或 RFC 更新。")
-        return "\n".join(sections)
-
-    for repo, items in items_by_repo.items():
-        sections.append(f"- **{repo}**：筛选出 **{len(items)}** 条高信号 PR / RFC")
-
-    kind_titles = [
-        ("rfc", "RFC / 架构设计"),
-        ("merged_pr", "已合并优化 PR"),
-        ("open_pr", "高关注 Open PR"),
-    ]
-
-    for repo, items in items_by_repo.items():
-        short_name = repo.split("/")[-1]
-        icon = "🚀" if "vllm" in short_name.lower() else "⚡"
-        sections.append("")
-        sections.append(f"### {icon} {short_name} 社区动态")
-        if not items:
-            sections.append("- 暂无显著更新。")
-            continue
-
-        grouped: dict[str, list[CommunityItem]] = defaultdict(list)
+) -> DigestResult:
+    """Generate deterministic ranked brief + detailed reports without calling an LLM."""
+    all_items: list[tuple[int, str, str, CommunityItem]] = []
+    priority_rank = {"P0": 0, "P1": 1, "P2": 2}
+    for items in items_by_repo.values():
         for item in items:
-            grouped[item.kind].append(item)
+            prio, color = _infer_priority(item)
+            all_items.append((priority_rank[prio], prio, color, item))
 
-        for kind_key, group_title in kind_titles:
-            bucket = grouped.get(kind_key, [])
-            if not bucket:
-                continue
-            sections.append(f"**{group_title}**")
-            for item in bucket[:10]:
-                tag_str = f" `{'` `'.join(item.labels[:3])}`" if item.labels else ""
-                sections.append(
-                    f"- [#{item.number}]({item.url}) {item.title}{tag_str}（@{item.author}, 💬{item.comments}）"
-                )
+    all_items.sort(key=lambda x: (x[0], -x[3].score, x[3].updated_at))
 
-    return "\n".join(sections).strip()
+    if not all_items:
+        empty = (
+            f"### 📌 本期概况（{date_label}）\n"
+            f"- 过去 {lookback_hours} 小时内未检索到显著优化 PR 或 RFC 更新。"
+        )
+        return DigestResult(brief_md=empty, detail_md=empty)
+
+    brief_lines: list[str] = [
+        f"本期（过去 {lookback_hours}h · 规则排序模式）共筛选 **{len(all_items)}** 条候选，按自研芯片推理加速相关性排序：",
+        "",
+    ]
+    for idx, (_, prio, color, item) in enumerate(all_items[:10], start=1):
+        repo_tag = "vLLM" if "vllm" in item.repo.lower() else "SGLang"
+        metric_match = PERF_METRIC_RE.search(f"{item.title} {item.body_excerpt}")
+        metric_badge = (
+            f" · <font color='red'>**{metric_match.group(1)}**</font>" if metric_match else ""
+        )
+        brief_lines.append(
+            f"{idx}. <text_tag color='{color}'>{prio}</text_tag> **[{repo_tag}]** "
+            f"{item.title} ([#{item.number}]({item.url})){metric_badge}"
+        )
+
+    detail_lines: list[str] = [
+        f"# vLLM & SGLang 社区推理优化报告（{date_label} · 规则汇总模式）",
+        "",
+        f"- 时间窗口：过去 {lookback_hours} 小时",
+        f"- 收录条目：{len(all_items)} 条（按自研芯片推理加速优先级排序）",
+        "",
+        "## 📊 优先级总览表",
+        "",
+        "| 排名 | 优先级 | 社区 | PR / RFC | 类型 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for idx, (_, prio, _, item) in enumerate(all_items, start=1):
+        repo_tag = "vLLM" if "vllm" in item.repo.lower() else "SGLang"
+        safe_title = item.title.replace("|", "\\|")
+        detail_lines.append(
+            f"| {idx} | **{prio}** | {repo_tag} | [#{item.number} {safe_title}]({item.url}) | {item.kind} |"
+        )
+
+    detail_lines.extend(["", "## 🎯 逐项详情", ""])
+    for idx, (_, prio, _, item) in enumerate(all_items, start=1):
+        repo_tag = "vLLM" if "vllm" in item.repo.lower() else "SGLang"
+        detail_lines.append(f"### {idx}. [{prio}][{repo_tag}] [#{item.number}]({item.url}) {item.title}")
+        detail_lines.append(f"- 作者：`@{item.author}` | 评论：{item.comments} | 标签：`{', '.join(item.labels) or '无'}`")
+        if item.body_excerpt:
+            detail_lines.append(f"- 摘要：{item.body_excerpt}")
+        detail_lines.append("")
+
+    return DigestResult(
+        brief_md="\n".join(brief_lines).strip(),
+        detail_md="\n".join(detail_lines).strip(),
+    )
+
+
+def parse_dual_digest(raw_text: str) -> DigestResult:
+    """Extract BRIEF and DETAIL sections from delimited Gemini output."""
+    cleaned = _strip_outer_markdown_fence(raw_text)
+    brief_m = re.search(
+        rf"{re.escape(BRIEF_START)}\s*(.*?)\s*{re.escape(BRIEF_END)}",
+        cleaned,
+        re.DOTALL,
+    )
+    detail_m = re.search(
+        rf"{re.escape(DETAIL_START)}\s*(.*?)\s*{re.escape(DETAIL_END)}",
+        cleaned,
+        re.DOTALL,
+    )
+
+    if brief_m and detail_m:
+        return DigestResult(
+            brief_md=_strip_outer_markdown_fence(brief_m.group(1)),
+            detail_md=_strip_outer_markdown_fence(detail_m.group(1)),
+        )
+
+    # Graceful fallback if model omitted markers
+    logger.warning("Gemini output missed dual-section delimiters; reusing text for both views.")
+    return DigestResult(brief_md=cleaned, detail_md=cleaned)
 
 
 class GeminiSummarizer:
-    """Calls Gemini API via google-genai to produce the daily optimization digest."""
+    """Calls Gemini API via google-genai to produce ranked brief + detailed digests."""
 
     def __init__(
         self,
@@ -145,14 +280,15 @@ class GeminiSummarizer:
         items_by_repo: dict[str, list[CommunityItem]],
         *,
         date_label: str,
-        lookback_hours: int = 24,
-    ) -> str:
+        lookback_hours: int = 48,
+    ) -> DigestResult:
         total = sum(len(items) for items in items_by_repo.values())
         if total == 0:
-            return (
+            empty = (
                 f"### 📌 本期概况（{date_label}）\n"
                 f"- 过去 {lookback_hours} 小时内，vLLM 与 SGLang 主社区暂无新增重要优化 PR 或 RFC 更新。"
             )
+            return DigestResult(brief_md=empty, detail_md=empty)
 
         from google import genai
         from google.genai import types
@@ -184,7 +320,7 @@ class GeminiSummarizer:
                 )
                 text = (response.text or "").strip()
                 if text:
-                    return _strip_outer_markdown_fence(text)
+                    return parse_dual_digest(text)
                 raise RuntimeError("Gemini returned empty response text")
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
@@ -214,8 +350,8 @@ def summarize_repos(
     api_key: str | None,
     model: str,
     use_llm: bool = True,
-) -> str:
-    """Top-level helper choosing Gemini summarization or rule-based fallback."""
+) -> DigestResult:
+    """Top-level helper choosing Gemini dual summarization or rule-based fallback."""
     if not use_llm or not api_key:
         if use_llm and not api_key:
             logger.warning("GEMINI_API_KEY is not set; falling back to rule-based summary.")

@@ -14,7 +14,7 @@ on:
         default: 'auto'
         type: string
       dry_run:
-        description: '仅生成总结，不推送到飞书'
+        description: '仅生成总结，不提交报告也不推送到飞书'
         required: false
         default: false
         type: boolean
@@ -25,7 +25,7 @@ on:
         type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   digest:
@@ -44,37 +44,66 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Generate and push digest
+      - name: Compute report date (Asia/Shanghai)
+        id: meta
+        run: |
+          REPORT_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          echo "report_date=${REPORT_DATE}" >> "$GITHUB_OUTPUT"
+          echo "detail_path=reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
+          echo "detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
+
+      - name: Generate ranked brief & detailed report
         env:
           PYTHONPATH: src
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
-          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
-          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
           TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
           LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || 'auto' }}
           DIGEST_TIMEZONE: 'Asia/Shanghai'
         run: |
-          ARGS="--output output/digest.md --dump-card-json output/cards.json"
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            ARGS="$ARGS --dry-run"
-          fi
+          ARGS="--dry-run --output-brief output/brief.md --output-detail ${{ steps.meta.outputs.detail_path }} --dump-card-spec output/card_spec.json --dump-card-json output/cards.json --report-url ${{ steps.meta.outputs.detail_url }}"
           if [ "${{ inputs.no_llm }}" = "true" ]; then
             ARGS="$ARGS --no-llm"
           fi
           python -m digest.main $ARGS
 
-      - name: Publish to GitHub Step Summary
-        if: always() && hashFiles('output/digest.md') != ''
-        run: cat output/digest.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish detailed report to repository
+        if: inputs.dry_run != true && hashFiles('reports/*.md') != ''
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${{ steps.meta.outputs.detail_path }}"
+          if ! git diff --cached --quiet; then
+            git commit -m "docs(report): publish vLLM & SGLang digest for ${{ steps.meta.outputs.report_date }}"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "Detailed report unchanged; skipping commit."
+          fi
 
-      - name: Upload digest artifact
-        if: always() && hashFiles('output/digest.md') != ''
+      - name: Push concise brief card to Feishu
+        if: inputs.dry_run != true
+        env:
+          PYTHONPATH: src
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+        run: python -m digest.main --send-spec output/card_spec.json
+
+      - name: Publish to GitHub Step Summary
+        if: always() && hashFiles('reports/*.md') != ''
+        run: |
+          if [ -f "${{ steps.meta.outputs.detail_path }}" ]; then
+            cat "${{ steps.meta.outputs.detail_path }}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload digest artifacts
+        if: always() && hashFiles('output/brief.md') != ''
         uses: actions/upload-artifact@v4
         with:
           name: community-digest-${{ github.run_id }}
           path: |
-            output/digest.md
+            output/brief.md
             output/cards.json
+            ${{ steps.meta.outputs.detail_path }}
           retention-days: 30

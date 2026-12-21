@@ -216,10 +216,12 @@ def test_feishu_pusher_checks_business_error_code() -> None:
 
 
 def test_summarizer_fallback_and_fence_stripping() -> None:
+    from digest.summarizer import BRIEF_END, BRIEF_START, DETAIL_END, DETAIL_START, parse_dual_digest
+
     item = CommunityItem(
         repo="sgl-project/sglang",
         number=4242,
-        title="[RFC] HiCache L3 KV Offloading",
+        title="[RFC] HiCache L3 KV Offloading (+25% hit rate)",
         url="https://github.com/sgl-project/sglang/issues/4242",
         kind="rfc",
         state="open",
@@ -234,25 +236,34 @@ def test_summarizer_fallback_and_fence_stripping() -> None:
     prompt = format_items_for_prompt(
         {"sgl-project/sglang": [item]},
         date_label="2026-12-21",
-        lookback_hours=24,
+        lookback_hours=48,
     )
     assert "#4242" in prompt
     assert "HiCache" in prompt
 
-    md = summarize_repos(
+    res = summarize_repos(
         {"sgl-project/sglang": [item]},
         date_label="2026-12-21",
-        lookback_hours=24,
+        lookback_hours=48,
         api_key=None,
         model="gemini-3.8-flash",
         use_llm=True,
     )
-    assert "[#4242](https://github.com/sgl-project/sglang/issues/4242)" in md
-    assert build_fallback_digest({}, date_label="2026-12-21", lookback_hours=24)
+    assert "[#4242](https://github.com/sgl-project/sglang/issues/4242)" in res.brief_md
+    assert "<text_tag color='red'>P0</text_tag>" in res.brief_md
+    assert "<font color='red'>**+25%**</font>" in res.brief_md
+    assert "优先级总览表" in res.detail_md
+    assert build_fallback_digest({}, date_label="2026-12-21", lookback_hours=48).brief_md
     assert _strip_outer_markdown_fence("```markdown\n### Hello\n```") == "### Hello"
 
+    parsed = parse_dual_digest(
+        f"{BRIEF_START}\n1. Brief item\n{BRIEF_END}\n\n{DETAIL_START}\n# Full report\n{DETAIL_END}"
+    )
+    assert parsed.brief_md == "1. Brief item"
+    assert parsed.detail_md == "# Full report"
 
-def test_cli_dry_run_end_to_end(tmp_path: Path) -> None:
+
+def test_cli_dry_run_and_send_spec_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sample_item = CommunityItem(
         repo="vllm-project/vllm",
         number=9999,
@@ -268,29 +279,49 @@ def test_cli_dry_run_end_to_end(tmp_path: Path) -> None:
         labels=["performance"],
         body_excerpt="Cuts Python scheduling overhead by 25%.",
     )
-    out_md = tmp_path / "digest.md"
+    out_brief = tmp_path / "brief.md"
+    out_detail = tmp_path / "detail.md"
     out_cards = tmp_path / "cards.json"
+    out_spec = tmp_path / "card_spec.json"
+    report_url = "https://github.com/Tarrei/llm-community-digest/blob/main/reports/2026-12-21.md"
 
     with patch.object(GitHubFetcher, "fetch_repo_items", return_value=[sample_item]):
         rc = cli_main(
             [
                 "--hours",
-                "24",
+                "48",
                 "--dry-run",
                 "--no-llm",
-                "--output",
-                str(out_md),
+                "--output-brief",
+                str(out_brief),
+                "--output-detail",
+                str(out_detail),
                 "--dump-card-json",
                 str(out_cards),
+                "--dump-card-spec",
+                str(out_spec),
+                "--report-url",
+                report_url,
             ]
         )
 
     assert rc == 0
-    assert out_md.exists()
-    assert "#9999" in out_md.read_text(encoding="utf-8")
+    assert out_brief.exists() and out_detail.exists() and out_spec.exists()
+    assert "#9999" in out_brief.read_text(encoding="utf-8")
+    assert "优先级总览表" in out_detail.read_text(encoding="utf-8")
     cards = json.loads(out_cards.read_text(encoding="utf-8"))
     assert len(cards) == 1
     assert cards[0]["card"]["schema"] == "2.0"
+    all_elem_text = " ".join(e.get("content", "") for e in cards[0]["card"]["body"]["elements"])
+    assert report_url in all_elem_text
+
+    # Verify deferred --send-spec path posts with fresh signature
+    monkeypatch.setenv("FEISHU_WEBHOOK_URL", "https://open.feishu.cn/open-apis/bot/v2/hook/test")
+    with patch.object(FeishuPusher, "send_digest", return_value=[{"code": 0}]) as mock_send:
+        rc2 = cli_main(["--send-spec", str(out_spec)])
+    assert rc2 == 0
+    mock_send.assert_called_once()
+    assert mock_send.call_args.kwargs["detail_url"] == report_url
 
 
 def test_build_card_without_secret_omits_sign() -> None:

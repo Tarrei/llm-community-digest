@@ -1,10 +1,11 @@
-"""CLI entrypoint for the vLLM & SGLang daily community digest."""
+"""CLI entrypoint for the vLLM & SGLang community digest (brief card + detailed report)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +21,7 @@ logger = logging.getLogger("digest")
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Fetch vLLM & SGLang PRs/RFCs, summarize with Gemini, and push to Feishu.",
+        description="Fetch vLLM & SGLang PRs/RFCs, generate ranked brief + detailed report, and push to Feishu.",
     )
     parser.add_argument(
         "--hours",
@@ -46,15 +47,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--output",
+        "--output-detail",
+        dest="output_detail",
         type=Path,
         default=None,
-        help="Optional path to save the generated Markdown digest.",
+        help="Optional path to save the full detailed Markdown report.",
+    )
+    parser.add_argument(
+        "--output-brief",
+        type=Path,
+        default=None,
+        help="Optional path to save the concise Feishu brief Markdown.",
+    )
+    parser.add_argument(
+        "--report-url",
+        type=str,
+        default=None,
+        help="Public/repo URL of the detailed report linked from the Feishu card.",
     )
     parser.add_argument(
         "--dump-card-json",
         type=Path,
         default=None,
         help="Optional path to save the generated Feishu card JSON payloads.",
+    )
+    parser.add_argument(
+        "--dump-card-spec",
+        type=Path,
+        default=None,
+        help="Optional path to save card spec JSON for deferred sending via --send-spec.",
+    )
+    parser.add_argument(
+        "--send-spec",
+        type=Path,
+        default=None,
+        help="Send a previously generated card spec JSON to Feishu with fresh signing and exit.",
     )
     return parser.parse_args(argv)
 
@@ -66,7 +93,51 @@ def build_footer(repos: tuple[str, ...], date_label: str, model_label: str) -> s
     return f"数据来源：{links}  |  生成日期：{date_label}（{model_label}）"
 
 
+def resolve_report_url(explicit_url: str | None, output_detail: Path | None) -> str | None:
+    """Resolve the clickable detailed report URL if provided or derivable in GitHub Actions."""
+    if explicit_url:
+        return explicit_url.strip() or None
+    env_url = (os.getenv("REPORT_DETAIL_URL") or "").strip()
+    if env_url:
+        return env_url
+    gh_repo = (os.getenv("GITHUB_REPOSITORY") or "").strip()
+    if gh_repo and output_detail and not output_detail.is_absolute():
+        rel_path = output_detail.as_posix().lstrip("./")
+        return f"https://github.com/{gh_repo}/blob/main/{rel_path}"
+    return None
+
+
+def send_from_spec(spec_path: Path) -> int:
+    """Send a saved card spec JSON to Feishu webhook with a fresh HMAC signature."""
+    config = DigestConfig.from_env()
+    if not config.feishu_webhook_url:
+        logger.error("FEISHU_WEBHOOK_URL is not set.")
+        return 2
+
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    if spec.get("skipped"):
+        logger.info("Card spec marked as skipped; nothing to send.")
+        return 0
+
+    pusher = FeishuPusher(
+        webhook_url=config.feishu_webhook_url,
+        secret=config.feishu_webhook_secret,
+    )
+    responses = pusher.send_digest(
+        title=spec["title"],
+        subtitle=spec["subtitle"],
+        markdown_content=spec["markdown_content"],
+        detail_url=spec.get("detail_url"),
+        footer_markdown=spec.get("footer_markdown"),
+    )
+    logger.info("Successfully pushed %d Feishu card(s) from %s.", len(responses), spec_path)
+    return 0
+
+
 def run_pipeline(args: argparse.Namespace) -> int:
+    if args.send_spec:
+        return send_from_spec(args.send_spec)
+
     now_utc = datetime.now(timezone.utc)
     config = DigestConfig.from_env(
         lookback_hours=args.hours,
@@ -94,10 +165,13 @@ def run_pipeline(args: argparse.Namespace) -> int:
     total_items = sum(len(v) for v in items_by_repo.values())
     if total_items == 0 and config.skip_empty:
         logger.info("No items found and SKIP_EMPTY=true; skipping summary and push.")
+        if args.dump_card_spec:
+            args.dump_card_spec.parent.mkdir(parents=True, exist_ok=True)
+            args.dump_card_spec.write_text(json.dumps({"skipped": True}), encoding="utf-8")
         return 0
 
     use_llm = not args.no_llm
-    digest_md = summarize_repos(
+    digest_result = summarize_repos(
         items_by_repo,
         date_label=date_label,
         lookback_hours=config.lookback_hours,
@@ -106,10 +180,15 @@ def run_pipeline(args: argparse.Namespace) -> int:
         use_llm=use_llm,
     )
 
-    if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(digest_md + "\n", encoding="utf-8")
-        logger.info("Saved Markdown digest to %s", args.output)
+    if args.output_detail:
+        args.output_detail.parent.mkdir(parents=True, exist_ok=True)
+        args.output_detail.write_text(digest_result.detail_md + "\n", encoding="utf-8")
+        logger.info("Saved detailed Markdown report to %s", args.output_detail)
+
+    if args.output_brief:
+        args.output_brief.parent.mkdir(parents=True, exist_ok=True)
+        args.output_brief.write_text(digest_result.brief_md + "\n", encoding="utf-8")
+        logger.info("Saved brief Feishu Markdown to %s", args.output_brief)
 
     counts_summary = " · ".join(
         f"{repo.split('/')[-1]} {len(items)} 条" for repo, items in items_by_repo.items()
@@ -119,10 +198,26 @@ def run_pipeline(args: argparse.Namespace) -> int:
         if config.lookback_hours % 24 == 0
         else f"近 {config.lookback_hours}h"
     )
-    title = f"vLLM & SGLang 社区优化精选 · {date_label} ({weekday_cn})"
-    subtitle = f"{window_label} ({config.lookback_hours}h) · {counts_summary}"
+    title = f"vLLM & SGLang 芯片推理加速精选 · {date_label} ({weekday_cn})"
+    subtitle = f"{window_label} ({config.lookback_hours}h) · 按自研芯片加速价值排序 · {counts_summary}"
     model_label = config.gemini_model if (use_llm and config.gemini_api_key) else "规则汇总"
     footer = build_footer(config.repos, date_label, model_label)
+    detail_url = resolve_report_url(args.report_url, args.output_detail)
+
+    card_spec = {
+        "title": title,
+        "subtitle": subtitle,
+        "markdown_content": digest_result.brief_md,
+        "detail_url": detail_url,
+        "footer_markdown": footer,
+    }
+    if args.dump_card_spec:
+        args.dump_card_spec.parent.mkdir(parents=True, exist_ok=True)
+        args.dump_card_spec.write_text(
+            json.dumps(card_spec, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        logger.info("Saved card spec to %s", args.dump_card_spec)
 
     pusher = FeishuPusher(
         webhook_url=config.feishu_webhook_url or "https://example.invalid/dry-run",
@@ -131,7 +226,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
     cards = pusher.build_cards(
         title=title,
         subtitle=subtitle,
-        markdown_content=digest_md,
+        markdown_content=digest_result.brief_md,
+        detail_url=detail_url,
         footer_markdown=footer,
     )
 
@@ -145,7 +241,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         logger.info("Dry-run enabled; skipping Feishu webhook POST (%d card(s) ready).", len(cards))
-        print(digest_md)
+        print(digest_result.brief_md)
         return 0
 
     if not config.feishu_webhook_url:
@@ -155,7 +251,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
     pusher.send_digest(
         title=title,
         subtitle=subtitle,
-        markdown_content=digest_md,
+        markdown_content=digest_result.brief_md,
+        detail_url=detail_url,
         footer_markdown=footer,
     )
     logger.info("Successfully pushed %d Feishu card(s).", len(cards))

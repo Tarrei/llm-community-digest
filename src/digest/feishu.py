@@ -150,6 +150,7 @@ def build_feishu_card_payload(
     title: str,
     subtitle: str,
     markdown_body: str,
+    detail_url: str | None = None,
     footer_markdown: str | None = None,
     template: str = "blue",
     secret: str | None = None,
@@ -162,12 +163,24 @@ def build_feishu_card_payload(
             "content": markdown_body,
         }
     ]
-    if footer_markdown:
+    if detail_url:
         elements.append({"tag": "hr"})
         elements.append(
             {
                 "tag": "markdown",
-                "content": footer_markdown,
+                "content": (
+                    f"📖 **[点击查看本期完整深度报告（含原理拆解、Benchmark 与自研芯片迁移评估） →]"
+                    f"({detail_url})**"
+                ),
+            }
+        )
+    if footer_markdown:
+        if not detail_url:
+            elements.append({"tag": "hr"})
+        elements.append(
+            {
+                "tag": "markdown",
+                "content": f"<font color='grey'>{footer_markdown}</font>",
             }
         )
 
@@ -225,6 +238,7 @@ class FeishuPusher:
         title: str,
         subtitle: str,
         markdown_content: str,
+        detail_url: str | None = None,
         footer_markdown: str | None = None,
         max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
     ) -> list[dict[str, Any]]:
@@ -237,12 +251,13 @@ class FeishuPusher:
         payloads: list[dict[str, Any]] = []
         for idx, chunk in enumerate(chunks, start=1):
             card_title = title if total == 1 else f"{title} ({idx}/{total})"
-            card_footer = footer_markdown if idx == total else None
+            is_last = idx == total
             payload = build_feishu_card_payload(
                 title=card_title,
                 subtitle=subtitle,
                 markdown_body=chunk,
-                footer_markdown=card_footer,
+                detail_url=detail_url if is_last else None,
+                footer_markdown=footer_markdown if is_last else None,
                 secret=self.secret,
             )
             payload_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
@@ -261,6 +276,7 @@ class FeishuPusher:
         title: str,
         subtitle: str,
         markdown_content: str,
+        detail_url: str | None = None,
         footer_markdown: str | None = None,
     ) -> list[dict[str, Any]]:
         """Send digest cards sequentially to Feishu webhook with retries."""
@@ -268,6 +284,7 @@ class FeishuPusher:
             title=title,
             subtitle=subtitle,
             markdown_content=markdown_content,
+            detail_url=detail_url,
             footer_markdown=footer_markdown,
         )
 
