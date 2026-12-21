@@ -28,7 +28,7 @@
 
 ### 2. 获取 Gemini API Key
 
-前往 [Google AI Studio](https://aistudio.google.com/apikey) 创建并复制 `GEMINI_API_KEY`（默认免费层模型 `gemini-helium`，遇 503 自动依次降级至 `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-3.6-flash` / `gemini-3.5-flash-lite`）。
+前往 [Google AI Studio](https://aistudio.google.com/apikey) 创建并复制 `GEMINI_API_KEY`。默认 `GEMINI_MODEL=auto`：每次运行前会先查询当前 API Key 可用的所有 Gemini 文本模型，按模型能力从高到低排序并优先调用**最强可用模型**（若最高级模型在当前配额层不可用或遇 503 高峰，自动顺延调用次优模型）。
 
 ### 3. 配置 GitHub Secrets
 
@@ -46,7 +46,7 @@
 
 | Variable 名称 | 默认值 | 说明 |
 | --- | --- | --- |
-| `GEMINI_MODEL` | `gemini-helium` | 使用的 Gemini 模型 ID |
+| `GEMINI_MODEL` | `auto` | `auto` 表示每次动态查询可用模型并调用最强可用模型；也可显式指定优先模型 ID |
 | `TARGET_REPOS` | `vllm-project/vllm,sgl-project/sglang` | PR 总结追踪的仓库列表（英文逗号分隔） |
 | `RELEASE_REPOS` | `vllm-project/vllm` | 发版监控追踪的仓库列表 |
 | `BLOG_SOURCES` | `vllm,sglang` | 官方博客监控源（支持 `vllm`、`sglang`） |

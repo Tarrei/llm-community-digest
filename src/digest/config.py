@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 DEFAULT_REPOS = ("vllm-project/vllm", "sgl-project/sglang")
 DEFAULT_RELEASE_REPOS = ("vllm-project/vllm",)
-DEFAULT_GEMINI_MODEL = "gemini-helium"
+DEFAULT_GEMINI_MODEL = "auto"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 DEFAULT_MAX_ITEMS_PER_REPO = 30
 

@@ -584,53 +584,24 @@ def summarize_blogs(
             logger.warning("GEMINI_API_KEY not set; using rule-based blog summary.")
         return build_fallback_blog_digest(articles, date_label=date_label)
 
-    from google import genai
-    from google.genai import types
+    from digest.gemini_models import generate_content_with_best_model
 
     user_prompt = format_blogs_for_prompt(articles, date_label=date_label)
-    candidates = [model, *(m for m in fallback_models if m != model)]
-    client = genai.Client(api_key=api_key)
-    last_err: Exception | None = None
-
-    for candidate in candidates:
-        for attempt in range(max_retries):
-            try:
-                logger.info(
-                    "Calling Gemini model %s for %d blog article(s) (attempt %d/%d)",
-                    candidate,
-                    len(articles),
-                    attempt + 1,
-                    max_retries,
-                )
-                response = client.models.generate_content(
-                    model=candidate,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=BLOG_SYSTEM_INSTRUCTION,
-                    ),
-                )
-                text = (response.text or "").strip()
-                if text:
-                    parsed = parse_dual_digest(text)
-                    return DigestResult(
-                        brief_md=parsed.brief_md,
-                        detail_md=parsed.detail_md,
-                        model_used=candidate,
-                    )
-                raise RuntimeError("Gemini returned empty response text for blog summary")
-            except Exception as exc:  # noqa: BLE001
-                last_err = exc
-                err_str = str(exc)
-                if any(code in err_str for code in ("401", "402", "403", "API_KEY_INVALID")):
-                    raise RuntimeError(f"Gemini API rejected request: {exc}") from exc
-                if attempt + 1 < max_retries:
-                    wait_sec = 4 * (attempt + 1)
-                    logger.warning("Gemini %s error (%s); retrying in %ds", candidate, exc, wait_sec)
-                    time.sleep(wait_sec)
-                else:
-                    logger.warning("Gemini %s exhausted retries (%s); trying next fallback", candidate, exc)
-
-    raise RuntimeError(f"Gemini blog summarization failed across {candidates}: {last_err}")
+    text, model_used = generate_content_with_best_model(
+        api_key=api_key,
+        system_instruction=BLOG_SYSTEM_INSTRUCTION,
+        user_prompt=user_prompt,
+        preferred_model=model,
+        fallback_models=fallback_models,
+        max_retries_per_model=max_retries,
+        context_label=f"official blog digest ({len(articles)} articles)",
+    )
+    parsed = parse_dual_digest(text)
+    return DigestResult(
+        brief_md=parsed.brief_md,
+        detail_md=parsed.detail_md,
+        model_used=model_used,
+    )
 
 
 def build_blog_card_spec(

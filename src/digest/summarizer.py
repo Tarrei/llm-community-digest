@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 from dataclasses import dataclass
 
+from digest.gemini_models import STATIC_FALLBACK_MODELS
 from digest.github_fetcher import CommunityItem
 
 logger = logging.getLogger(__name__)
@@ -64,12 +64,7 @@ SYSTEM_INSTRUCTION = """你是一位资深 AI 芯片与 CUDA 生态推理软件�
 """
 
 
-DEFAULT_FALLBACK_MODELS = (
-    "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
-)
+DEFAULT_FALLBACK_MODELS = STATIC_FALLBACK_MODELS
 
 
 @dataclass(frozen=True)
@@ -318,12 +313,12 @@ def parse_dual_digest(raw_text: str) -> DigestResult:
 
 
 class GeminiSummarizer:
-    """Calls Gemini API via google-genai with automatic fallback on 503/high-demand."""
+    """Calls Gemini API via google-genai, dynamically discovering and invoking the best usable model."""
 
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-3.8-flash",
+        model: str = "auto",
         fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS,
         max_retries: int = 2,
     ) -> None:
@@ -331,9 +326,6 @@ class GeminiSummarizer:
         self.model = model
         self.fallback_models = tuple(m for m in fallback_models if m != model)
         self.max_retries = max_retries
-
-    def _candidate_models(self) -> list[str]:
-        return [self.model, *self.fallback_models]
 
     def summarize(
         self,
@@ -351,68 +343,27 @@ class GeminiSummarizer:
             )
             return DigestResult(brief_md=empty, detail_md=empty, model_used=self.model)
 
-        from google import genai
-        from google.genai import types
+        from digest.gemini_models import generate_content_with_best_model
 
         user_prompt = format_items_for_prompt(
             items_by_repo,
             date_label=date_label,
             lookback_hours=lookback_hours,
         )
-
-        client = genai.Client(api_key=self.api_key)
-        last_err: Exception | None = None
-
-        for candidate in self._candidate_models():
-            for attempt in range(self.max_retries):
-                try:
-                    logger.info(
-                        "Calling Gemini model %s (attempt %d/%d, items=%d)",
-                        candidate,
-                        attempt + 1,
-                        self.max_retries,
-                        total,
-                    )
-                    response = client.models.generate_content(
-                        model=candidate,
-                        contents=user_prompt,
-                        config=types.GenerateContentConfig(
-                            system_instruction=SYSTEM_INSTRUCTION,
-                        ),
-                    )
-                    text = (response.text or "").strip()
-                    if text:
-                        parsed = parse_dual_digest(text)
-                        return DigestResult(
-                            brief_md=parsed.brief_md,
-                            detail_md=parsed.detail_md,
-                            model_used=candidate,
-                        )
-                    raise RuntimeError("Gemini returned empty response text")
-                except Exception as exc:  # noqa: BLE001
-                    last_err = exc
-                    err_str = str(exc)
-                    # Fail fast on auth/billing errors instead of trying other models
-                    if any(code in err_str for code in ("401", "402", "403", "API_KEY_INVALID")):
-                        raise RuntimeError(f"Gemini API rejected request: {exc}") from exc
-                    if attempt + 1 < self.max_retries:
-                        wait_sec = 4 * (attempt + 1)
-                        logger.warning(
-                            "Gemini model %s error (%s); retrying in %ds",
-                            candidate,
-                            exc,
-                            wait_sec,
-                        )
-                        time.sleep(wait_sec)
-                    else:
-                        logger.warning(
-                            "Gemini model %s exhausted retries (%s); trying next fallback model if available",
-                            candidate,
-                            exc,
-                        )
-
-        raise RuntimeError(
-            f"Gemini summarization failed across models {self._candidate_models()}: {last_err}"
+        text, model_used = generate_content_with_best_model(
+            api_key=self.api_key,
+            system_instruction=SYSTEM_INSTRUCTION,
+            user_prompt=user_prompt,
+            preferred_model=self.model,
+            fallback_models=self.fallback_models,
+            max_retries_per_model=self.max_retries,
+            context_label=f"PR digest ({total} items)",
+        )
+        parsed = parse_dual_digest(text)
+        return DigestResult(
+            brief_md=parsed.brief_md,
+            detail_md=parsed.detail_md,
+            model_used=model_used,
         )
 
 
