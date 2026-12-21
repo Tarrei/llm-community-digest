@@ -1,0 +1,79 @@
+name: Daily vLLM & SGLang Digest
+
+on:
+  schedule:
+    # UTC 02:30 = 北京时间 (Asia/Shanghai, UTC+8) 每天早上 10:30
+    # 注：GitHub Actions cron 在高峰期可能有数分钟调度延迟
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+    inputs:
+      lookback_hours:
+        description: '回溯小时数（默认 24，周末或补跑可设为 48/72）'
+        required: false
+        default: '24'
+        type: string
+      dry_run:
+        description: '仅生成总结，不推送到飞书'
+        required: false
+        default: false
+        type: boolean
+      no_llm:
+        description: '跳过 Gemini API，仅规则汇总'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate and push daily digest
+        env:
+          PYTHONPATH: src
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
+          LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || '24' }}
+          DIGEST_TIMEZONE: 'Asia/Shanghai'
+        run: |
+          ARGS="--output output/digest.md --dump-card-json output/cards.json"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ "${{ inputs.no_llm }}" = "true" ]; then
+            ARGS="$ARGS --no-llm"
+          fi
+          python -m digest.main $ARGS
+
+      - name: Publish to GitHub Step Summary
+        if: always() && hashFiles('output/digest.md') != ''
+        run: cat output/digest.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload digest artifact
+        if: always() && hashFiles('output/digest.md') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-digest-${{ github.run_id }}
+          path: |
+            output/digest.md
+            output/cards.json
+          retention-days: 30
