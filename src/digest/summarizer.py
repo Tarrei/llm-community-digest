@@ -64,7 +64,12 @@ SYSTEM_INSTRUCTION = """你是一位资深 AI 芯片与 CUDA 生态推理软件�
 """
 
 
-DEFAULT_FALLBACK_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash-lite")
+DEFAULT_FALLBACK_MODELS = (
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+)
 
 
 @dataclass(frozen=True)

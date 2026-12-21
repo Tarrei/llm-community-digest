@@ -10,9 +10,9 @@ from zoneinfo import ZoneInfo
 
 DEFAULT_REPOS = ("vllm-project/vllm", "sgl-project/sglang")
 DEFAULT_RELEASE_REPOS = ("vllm-project/vllm",)
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-helium"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
-DEFAULT_MAX_ITEMS_PER_REPO = 40
+DEFAULT_MAX_ITEMS_PER_REPO = 30
 
 
 def resolve_auto_lookback_hours(now_local: datetime) -> int:
