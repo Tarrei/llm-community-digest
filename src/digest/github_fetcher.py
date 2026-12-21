@@ -346,19 +346,21 @@ def compute_signal_score(item: CommunityItem) -> float:
 
 
 def select_balanced_items(items: list[CommunityItem], max_items: int) -> list[CommunityItem]:
-    """Select top items with balanced per-kind quotas so RFCs don't starve merged PRs."""
+    """Select top items with balanced per-kind quotas."""
     if len(items) <= max_items:
         return sorted(items, key=lambda x: (x.score, x.updated_at), reverse=True)
 
-    # Target quotas: ~55% merged PRs, ~25% RFCs, ~20% high-signal open PRs
-    rfc_cap = max(2, round(max_items * 0.25))
-    open_cap = max(2, round(max_items * 0.20))
-    merged_cap = max(2, max_items - rfc_cap - open_cap)
-    quotas = {
-        "merged_pr": merged_cap,
-        "rfc": rfc_cap,
-        "open_pr": open_cap,
-    }
+    has_rfc = any(x.kind == "rfc" for x in items)
+    if has_rfc:
+        rfc_cap = max(2, round(max_items * 0.25))
+        open_cap = max(2, round(max_items * 0.20))
+        merged_cap = max(2, max_items - rfc_cap - open_cap)
+        quotas = {"merged_pr": merged_cap, "rfc": rfc_cap, "open_pr": open_cap}
+    else:
+        # PR-only mode: ~70% merged PRs, ~30% high-signal open PRs
+        open_cap = max(2, round(max_items * 0.30))
+        merged_cap = max(2, max_items - open_cap)
+        quotas = {"merged_pr": merged_cap, "open_pr": open_cap}
 
     by_kind: dict[str, list[CommunityItem]] = {"merged_pr": [], "rfc": [], "open_pr": []}
     for item in sorted(items, key=lambda x: (x.score, x.updated_at), reverse=True):
@@ -380,7 +382,7 @@ def select_balanced_items(items: list[CommunityItem], max_items: int) -> list[Co
 
 
 class GitHubFetcher:
-    """Fetches recent PRs and RFCs from GitHub Search API with rate-limit handling."""
+    """Fetches recent PRs (and optionally RFCs) from GitHub Search API with rate-limit handling."""
 
     def __init__(
         self,
@@ -449,48 +451,57 @@ class GitHubFetcher:
         self,
         repo: str,
         *,
-        lookback_hours: int = 24,
-        max_items: int = 35,
+        lookback_hours: int = 48,
+        max_items: int = 40,
+        include_rfc: bool = False,
         now: datetime | None = None,
     ) -> list[CommunityItem]:
-        """Fetch, filter, deduplicate, and rank recent PRs and RFCs for a repo."""
+        """Fetch, filter, deduplicate, and rank recent PRs (and optional RFCs) for a repo."""
         current = now or datetime.now(timezone.utc)
         since_dt = current - timedelta(hours=lookback_hours)
         since_iso = since_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-        # For RFCs, look slightly wider (48h) on updates so active RFCs aren't missed
-        rfc_since_iso = (current - timedelta(hours=max(lookback_hours, 48))).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
 
-        queries = [
-            ("merged_pr", f"repo:{repo} is:pr is:merged merged:>={since_iso}", 60),
-            ("open_pr", f"repo:{repo} is:pr is:open created:>={since_iso}", 40),
-            (
-                "rfc",
-                f'repo:{repo} is:issue is:open updated:>={rfc_since_iso} ("RFC" OR "Roadmap" OR "Design") in:title',
-                25,
-            ),
-            (
-                "rfc",
-                f"repo:{repo} is:issue is:open label:rfc updated:>={rfc_since_iso}",
-                25,
-            ),
+        queries: list[tuple[str, str, int]] = [
+            ("merged_pr", f"repo:{repo} is:pr is:merged merged:>={since_iso}", 80),
+            ("open_pr", f"repo:{repo} is:pr is:open created:>={since_iso}", 50),
         ]
+        if include_rfc:
+            rfc_since_iso = (current - timedelta(hours=max(lookback_hours, 48))).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            queries.extend(
+                [
+                    (
+                        "rfc",
+                        f'repo:{repo} is:issue is:open updated:>={rfc_since_iso} ("RFC" OR "Roadmap" OR "Design") in:title',
+                        25,
+                    ),
+                    (
+                        "rfc",
+                        f"repo:{repo} is:issue is:open label:rfc updated:>={rfc_since_iso}",
+                        25,
+                    ),
+                ]
+            )
 
         dedup: dict[int, CommunityItem] = {}
         for kind, query, per_page in queries:
             logger.info("Querying %s [%s]: %s", repo, kind, query)
             raw_items = self._search_issues(query, per_page=per_page)
             for raw in raw_items:
-                item = self._normalize(repo, raw, default_kind=kind)
+                item = self._normalize(
+                    repo,
+                    raw,
+                    default_kind=kind,
+                    allow_rfc_kind=include_rfc,
+                )
                 if item is None:
                     continue
                 if is_noise_item(item.title, item.author, item.labels, item.body_excerpt):
                     continue
-                # For newly opened PRs, require either high-signal domain match, RFC, or community discussion
+                # For newly opened PRs, require either high-signal domain match or community discussion
                 if item.kind == "open_pr" and not (
-                    is_rfc_item(item.title, item.labels)
-                    or has_high_signal(item.title, item.labels, item.body_excerpt)
+                    has_high_signal(item.title, item.labels, item.body_excerpt)
                     or item.comments >= 3
                 ):
                     continue
@@ -508,6 +519,7 @@ class GitHubFetcher:
         raw: dict[str, Any],
         *,
         default_kind: str,
+        allow_rfc_kind: bool = True,
     ) -> CommunityItem | None:
         number = raw.get("number")
         title = (raw.get("title") or "").strip()
@@ -524,7 +536,7 @@ class GitHubFetcher:
         reactions_obj = raw.get("reactions") or {}
         reactions = int(reactions_obj.get("total_count", 0)) if isinstance(reactions_obj, dict) else 0
 
-        kind = "rfc" if is_rfc_item(title, labels) else default_kind
+        kind = "rfc" if (allow_rfc_kind and is_rfc_item(title, labels)) else default_kind
         return CommunityItem(
             repo=repo,
             number=int(number),

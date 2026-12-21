@@ -157,10 +157,11 @@ def run_pipeline(args: argparse.Namespace) -> int:
             repo,
             lookback_hours=config.lookback_hours,
             max_items=config.max_items_per_repo,
+            include_rfc=config.include_rfc,
             now=now_utc,
         )
         items_by_repo[repo] = items
-        logger.info("Collected %d high-signal items from %s", len(items), repo)
+        logger.info("Collected %d high-signal PRs from %s", len(items), repo)
 
     total_items = sum(len(v) for v in items_by_repo.values())
     if total_items == 0 and config.skip_empty:
@@ -200,15 +201,15 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     repo_title_prefix = " & ".join(_display_repo_name(r) for r in config.repos)
     counts_summary = " · ".join(
-        f"{_display_repo_name(repo)} {len(items)} 条" for repo, items in items_by_repo.items()
+        f"{_display_repo_name(repo)} {len(items)} 条 PR" for repo, items in items_by_repo.items()
     )
     window_label = (
         f"近 {config.lookback_hours // 24} 天"
         if config.lookback_hours % 24 == 0
         else f"近 {config.lookback_hours}h"
     )
-    title = f"{repo_title_prefix} CUDA 生态推理加速日报 · {date_label} ({weekday_cn})"
-    subtitle = f"{window_label} ({config.lookback_hours}h) · 仅 CUDA 生态 · 按加速价值排序 · {counts_summary}"
+    title = f"{repo_title_prefix} CUDA PR 推理加速精选 · {date_label} ({weekday_cn})"
+    subtitle = f"{window_label} ({config.lookback_hours}h) · 仅 CUDA 生态 PR · 按加速价值排序 · {counts_summary}"
     model_label = (
         digest_result.model_used
         or (config.gemini_model if (use_llm and config.gemini_api_key) else "规则汇总")

@@ -151,10 +151,23 @@ def test_github_fetcher_filters_dedups_and_ranks() -> None:
 
     mock_session.get.side_effect = fake_get
     fetcher = GitHubFetcher(token="fake-token", session=mock_session)
+
+    # Default (include_rfc=False): fetches PRs only
+    pr_only_items = fetcher.fetch_repo_items(
+        "vllm-project/vllm",
+        lookback_hours=48,
+        max_items=10,
+        now=datetime(2026, 12, 21, 2, 30, tzinfo=timezone.utc),
+    )
+    assert [i.number for i in pr_only_items] == [101, 202]
+    assert all(i.kind in {"merged_pr", "open_pr"} for i in pr_only_items)
+
+    # Explicit include_rfc=True: also includes RFC issues
     items = fetcher.fetch_repo_items(
         "vllm-project/vllm",
-        lookback_hours=24,
+        lookback_hours=48,
         max_items=10,
+        include_rfc=True,
         now=datetime(2026, 12, 21, 2, 30, tzinfo=timezone.utc),
     )
 
@@ -398,20 +411,29 @@ def test_balanced_quota_and_stale_filtering() -> None:
     assert counts["open_pr"] == 4
 
 
-def test_default_daily_config(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_mon_wed_fri_pr_config(monkeypatch: pytest.MonkeyPatch) -> None:
     from digest.config import DEFAULT_RELEASE_REPOS, DigestConfig
 
     monkeypatch.delenv("TARGET_REPOS", raising=False)
     monkeypatch.delenv("LOOKBACK_HOURS", raising=False)
+    monkeypatch.delenv("INCLUDE_RFC", raising=False)
 
-    cfg = DigestConfig.from_env()
-    assert cfg.repos == ("vllm-project/vllm", "sgl-project/sglang")
+    # Monday 10:30 Asia/Shanghai == 02:30 UTC -> 72h (Fri -> Mon)
+    mon_cfg = DigestConfig.from_env(now_utc=datetime(2026, 12, 21, 2, 30, tzinfo=timezone.utc))
+    assert mon_cfg.repos == ("vllm-project/vllm", "sgl-project/sglang")
     assert DEFAULT_RELEASE_REPOS == ("vllm-project/vllm",)
-    assert cfg.lookback_hours == 24
+    assert mon_cfg.include_rfc is False
+    assert mon_cfg.lookback_hours == 72
+
+    # Wednesday & Friday 10:30 Asia/Shanghai -> 48h each
+    wed_cfg = DigestConfig.from_env(now_utc=datetime(2026, 12, 23, 2, 30, tzinfo=timezone.utc))
+    fri_cfg = DigestConfig.from_env(now_utc=datetime(2026, 12, 25, 2, 30, tzinfo=timezone.utc))
+    assert wed_cfg.lookback_hours == 48
+    assert fri_cfg.lookback_hours == 48
 
     monkeypatch.setenv("LOOKBACK_HOURS", "auto")
-    assert DigestConfig.from_env().lookback_hours == 24
-    assert DigestConfig.from_env(lookback_hours=48).lookback_hours == 48
+    assert DigestConfig.from_env(now_utc=datetime(2026, 12, 21, 2, 30, tzinfo=timezone.utc)).lookback_hours == 72
+    assert DigestConfig.from_env(lookback_hours=24).lookback_hours == 24
 
 
 def test_cuda_only_hardware_filtering() -> None:

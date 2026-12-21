@@ -1,10 +1,11 @@
-name: vLLM & SGLang Daily Monitor & Digest (CUDA)
+name: vLLM & SGLang Daily Monitor & PR Digest (CUDA)
 
 on:
   schedule:
     # UTC 02:30 = 北京时间 (Asia/Shanghai, UTC+8) 每天早上 10:30
     # - 消息 1（每天检测）：vLLM 最新 Release 发版监控（有新版则推送橙色飞书卡片）
-    # - 消息 2（每天推送）：vLLM & SGLang 过去 24h CUDA 生态 PR/RFC 推理加速日报（推送蓝色飞书卡片 + 完整深度报告链接）
+    # - 消息 2（每周一、周三、周五推送）：vLLM & SGLang CUDA 生态 PR 推理加速精选（蓝色飞书卡片 + 完整深度报告链接）
+    #   自动无缝回溯：周一 72h（覆盖周五→周一）/ 周三 48h（周一→周三）/ 周五 48h（周三→周五）
     - cron: '30 2 * * *'
   workflow_dispatch:
     inputs:
@@ -14,14 +15,18 @@ on:
         default: true
         type: boolean
       run_pr_digest:
-        description: '执行 PR/RFC 每日总结（vLLM & SGLang · 仅 CUDA 生态）'
+        description: '执行 CUDA PR 总结（auto=仅周一/周三/周五执行，true=强制执行，false=跳过）'
         required: false
-        default: true
-        type: boolean
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - 'true'
+          - 'false'
       lookback_hours:
-        description: 'PR 回溯小时数（默认 24，补跑可填 48/72）'
+        description: 'PR 回溯小时数（auto=周一 72h / 周三 48h / 周五 48h）'
         required: false
-        default: '24'
+        default: 'auto'
         type: string
       force_release_notify:
         description: '强制推送当前最新 Release 提醒（用于测试发版卡片）'
@@ -64,27 +69,38 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Resolve Asia/Shanghai run flags
+      - name: Resolve Asia/Shanghai schedule flags
         id: meta
         run: |
           REPORT_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          WEEKDAY=$(TZ=Asia/Shanghai date +%u)  # 1=Mon, 3=Wed, 5=Fri
 
           RUN_RELEASE="${{ inputs.run_release_check }}"
           if [ -z "$RUN_RELEASE" ]; then
             RUN_RELEASE="true"
           fi
 
-          RUN_DIGEST="${{ inputs.run_pr_digest }}"
-          if [ -z "$RUN_DIGEST" ]; then
-            RUN_DIGEST="true"
+          DIGEST_MODE="${{ inputs.run_pr_digest }}"
+          if [ "$DIGEST_MODE" = "true" ]; then
+            SHOULD_RUN_DIGEST="true"
+          elif [ "$DIGEST_MODE" = "false" ]; then
+            SHOULD_RUN_DIGEST="false"
+          else
+            # auto (including scheduled runs): Monday (1), Wednesday (3), Friday (5)
+            if [ "$WEEKDAY" = "1" ] || [ "$WEEKDAY" = "3" ] || [ "$WEEKDAY" = "5" ]; then
+              SHOULD_RUN_DIGEST="true"
+            else
+              SHOULD_RUN_DIGEST="false"
+            fi
           fi
 
           echo "report_date=${REPORT_DATE}" >> "$GITHUB_OUTPUT"
+          echo "weekday=${WEEKDAY}" >> "$GITHUB_OUTPUT"
           echo "run_release=${RUN_RELEASE}" >> "$GITHUB_OUTPUT"
-          echo "run_digest=${RUN_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "should_run_digest=${SHOULD_RUN_DIGEST}" >> "$GITHUB_OUTPUT"
           echo "detail_path=reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
           echo "detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
-          echo "Date=${REPORT_DATE}, run_release=${RUN_RELEASE}, run_digest=${RUN_DIGEST}"
+          echo "Date=${REPORT_DATE} (weekday=${WEEKDAY}), run_release=${RUN_RELEASE}, should_run_digest=${SHOULD_RUN_DIGEST}"
 
       # ==================== Part 1: 每日发版监控（消息 1 · 橙色卡片） ====================
       - name: Check latest releases and push Feishu alert (Message 1)
@@ -125,17 +141,18 @@ jobs:
             echo "No new releases; state/releases.json unchanged."
           fi
 
-      # ==================== Part 2: 每日 PR & RFC 总结（消息 2 · 蓝色卡片 · 仅 CUDA 生态） ====================
-      - name: Generate ranked PR/RFC brief & detailed report
+      # ==================== Part 2: 周一/周三/周五 CUDA PR 总结（消息 2 · 蓝色卡片） ====================
+      - name: Generate ranked CUDA PR brief & detailed report
         id: digest_step
-        if: steps.meta.outputs.run_digest == 'true'
+        if: steps.meta.outputs.should_run_digest == 'true'
         env:
           PYTHONPATH: src
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
           TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
-          LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || '24' }}
+          LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || 'auto' }}
+          INCLUDE_RFC: 'false'
           DIGEST_TIMEZONE: 'Asia/Shanghai'
         run: |
           ARGS="--dry-run --output-brief output/brief.md --output-detail ${{ steps.meta.outputs.detail_path }} --dump-card-spec output/card_spec.json --dump-card-json output/cards.json --report-url ${{ steps.meta.outputs.detail_url }}"
@@ -144,22 +161,22 @@ jobs:
           fi
           python -m digest.main $ARGS
 
-      - name: Publish detailed PR/RFC report to repository
-        if: steps.meta.outputs.run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
+      - name: Publish detailed PR report to repository
+        if: steps.meta.outputs.should_run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "${{ steps.meta.outputs.detail_path }}"
           if ! git diff --cached --quiet; then
-            git commit -m "docs(report): publish vLLM & SGLang CUDA digest for ${{ steps.meta.outputs.report_date }}"
+            git commit -m "docs(report): publish vLLM & SGLang CUDA PR digest for ${{ steps.meta.outputs.report_date }}"
             git pull --rebase origin main
             git push origin main
           else
             echo "Detailed report unchanged; skipping commit."
           fi
 
-      - name: Push concise PR/RFC brief card to Feishu (Message 2)
-        if: steps.meta.outputs.run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
+      - name: Push concise CUDA PR brief card to Feishu (Message 2)
+        if: steps.meta.outputs.should_run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
         env:
           PYTHONPATH: src
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
@@ -172,7 +189,7 @@ jobs:
           if [ -f "${{ steps.meta.outputs.detail_path }}" ]; then
             cat "${{ steps.meta.outputs.detail_path }}" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Daily run completed on ${{ steps.meta.outputs.report_date }}." >> "$GITHUB_STEP_SUMMARY"
+            echo "Release check completed on ${{ steps.meta.outputs.report_date }} (weekday=${{ steps.meta.outputs.weekday }}); CUDA PR digest runs on Mon/Wed/Fri." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload artifacts
