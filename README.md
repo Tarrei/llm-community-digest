@@ -1,18 +1,21 @@
 # vLLM & SGLang CUDA PR 推理加速精选、发版与官方博客监控（GitHub Actions + Gemini + 飞书）
 
-本仓库通过**单个统一工作流**（`.github/workflows/daily_digest.yml`），**每天北京时间早上 10:30**（`UTC 02:30`）自动运行，三条消息**按主题独立推送至飞书群**：
+本仓库通过**两个解耦的 GitHub Actions 工作流**，将发版与博客做到**每小时准实时检测**，同时保持 PR 精选按**周一/三/五 10:30** 成体系推送，三条消息**按主题独立推送至飞书群**：
 
-1. **消息 1 · 每日发版监控（每天 10:30 检测，默认监控 `vllm-project/vllm`，零大模型费用）**
-   - 自动检测 `vllm-project/vllm` 最新正式 GitHub Release，并与 `state/releases.json` 比对；
+### 工作流 1：每小时准实时监控（`.github/workflows/hourly_monitor.yml`，每小时 `:30` 执行）
+1. **消息 1 · 发版监控（橙色卡片，默认监控 `vllm-project/vllm`，零大模型费用）**
+   - 每小时自动检测 `vllm-project/vllm` 最新正式 GitHub Release，并与 `state/releases.json` 比对；
    - **仅当检测到新发版时**，向飞书群推送**橙色发版提醒卡片**（新旧版本对比、发布时间、Release Notes 摘要、性能数据标红、直达 Release Notes & 代码 Diff 链接），并更新 `state/releases.json` 防重复推送。
-2. **消息 2 · CUDA 生态 PR 推理加速精选（每周一、周三、周五 10:30 推送，同时追踪 `vllm` 与 `sglang`，仅总结 PR）**
+2. **消息 3 · 官方技术博客监控与深度解读（紫色卡片，追踪 vLLM 与 SGLang/LMSYS 官方博客）**
+   - 每小时增量监控 [vLLM Official Blog](https://blog.vllm.ai/) 与 [SGLang / LMSYS Blog](https://lmsys.org/blog/) 的 Sitemap，并通过 `state/blogs.json` 去重（**无新文时 0 次模型调用**）。
+   - **沿用 CUDA 生态过滤口径**：自动跳过纯非 CUDA 硬件合作文（如纯 AMD MI355X / Radeon、Ascend / Atlas 950、Intel、TPU、AWS Neuron 等专篇）与纯活动回顾，保留 CUDA 底层算子、量化、投机解码、MoE/EP、PD 分离、Profiling 排障等高价值技术博客。
+   - **有新 CUDA 博客即刻解读并推送**：先将完整中文深度解读归档至 `reports/blogs/YYYY-MM-DD-HHMM.md`（按小时时间戳防同日多篇覆盖），再推送**紫色精简卡片**（`P0/P1/P2`、`适用主流模型`、**加粗标红实测收益**、原文链接 + 深度报告链接）。
+
+### 工作流 2：周一/三/五 PR 精选汇总（`.github/workflows/daily_digest.yml`，北京时间周一/三/五 10:30 执行）
+3. **消息 2 · CUDA 生态 PR 推理加速精选（蓝色卡片，同时追踪 `vllm` 与 `sglang`，仅总结 PR）**
    - **无缝覆盖整周（`LOOKBACK_HOURS=auto`）**：**周一**自动回溯 **72 小时（3 天）**，**周三 / 周五**自动回溯 **48 小时（2 天）**，不漏周末也不重复。
    - **只总结 PR + 双重严格过滤非 CUDA 生态**：仅抓取已合并 PR 与高关注 Open PR（不抓 RFC/Issue），自动剔除 ROCm / AMD / MI300X / gfx / AITER、Ascend / NPU / CANN、Intel XPU / CPU / Xeon、TPU、Gaudi、MPS 等非 CUDA 专属提交，**只保留 CUDA 生态及可直接加速 CUDA 推理的优化 PR**。
    - **飞书群精简卡片（蓝色）**：跨 vLLM 与 SGLang 统一按加速价值排序（`P0` → `P1` → `P2`），每条标出社区来源、`适用主流模型` 与**加粗标红的量化性能收益**，底部附直达本期完整深度报告（`reports/YYYY-MM-DD.md`）的链接。
-3. **消息 3 · 官方技术博客监控与深度解读（每天 10:30 检测，有新文当天即推，同时追踪 vLLM 与 SGLang/LMSYS 官方博客）**
-   - 增量监控 [vLLM Official Blog](https://blog.vllm.ai/) 与 [SGLang / LMSYS Blog](https://lmsys.org/blog/) 的 Sitemap，并通过 `state/blogs.json` 去重（**无新文时 0 次模型调用**）。
-   - **沿用 CUDA 生态过滤口径**：自动跳过纯非 CUDA 硬件合作文（如纯 AMD MI355X / Radeon、Ascend / Atlas 950、Intel、TPU 等专篇）与纯活动回顾，保留 CUDA 底层算子、量化、投机解码、MoE/EP、PD 分离、Profiling 排障等高价值技术博客。
-   - **飞书群精简卡片（紫色）**：按芯片推理加速参考价值标注 `P0/P1/P2`、`适用主流模型`、**加粗标红实测收益**、原文链接，以及直达仓库内完整中文深度解读报告（`reports/blogs/YYYY-MM-DD.md`）的链接（先提交仓库再推卡片）。
 
 > **权限说明**：本仓库为私有仓库，飞书群内需要点开完整深度报告链接的同事，请将其添加为本仓库 Collaborator（或按需开启 GitHub Pages / 设为公开仓库）。
 
@@ -54,10 +57,9 @@
 
 ### 4. 手动试跑验证
 
-1. 打开仓库的 **Actions** 页面 → 选择 **vLLM & SGLang Daily Monitor, PR & Blog Digest (CUDA)**。
-2. 点击右上角 **Run workflow**：
-   - 可勾选 `dry_run = true` + `force_blog_notify = true` 试跑并预览最新的官方博客卡片与中文深度解读报告；
-   - 确认无误后取消勾选 `dry_run` 即可推送至飞书群。
+1. 打开仓库的 **Actions** 页面：
+   - **vLLM & SGLang Hourly Release & Blog Monitor (CUDA)**：可勾选 `dry_run = true` + `force_blog_notify = true` 或 `force_release_notify = true` 预览发版与博客卡片；
+   - **vLLM & SGLang CUDA PR Digest (Mon/Wed/Fri)**：可随时手动触发 PR 精选汇总。
 
 ---
 

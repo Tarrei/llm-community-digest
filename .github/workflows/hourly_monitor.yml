@@ -1,0 +1,205 @@
+name: vLLM & SGLang Hourly Release & Blog Monitor (CUDA)
+
+on:
+  schedule:
+    # 每小时第 30 分钟检测一次（例如北京时间 00:30, 01:30, ..., 10:30, ..., 23:30）
+    # - 消息 1（橙色卡片）：vLLM 最新 Release 发版监控（零大模型消耗，有新版即刻推送）
+    # - 消息 3（紫色卡片）：vLLM & SGLang/LMSYS 官方技术博客监控（无新文 0 消耗，有新 CUDA 博客即刻解读并推送）
+    - cron: '30 * * * *'
+  workflow_dispatch:
+    inputs:
+      run_release_check:
+        description: '执行 Release 发版检测（消息 1）'
+        required: false
+        default: true
+        type: boolean
+      run_blog_check:
+        description: '执行官方技术博客监控与解读（消息 3）'
+        required: false
+        default: true
+        type: boolean
+      force_release_notify:
+        description: '强制推送当前最新 Release 提醒（用于测试发版卡片）'
+        required: false
+        default: false
+        type: boolean
+      force_blog_notify:
+        description: '强制解读每个官方博客最新 1 篇 CUDA 文章（用于测试博客卡片）'
+        required: false
+        default: false
+        type: boolean
+      include_prerelease:
+        description: 'Release 检测是否包含 Pre-release 预发布版本'
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: '仅试跑生成，不提交仓库文件也不推送到飞书'
+        required: false
+        default: false
+        type: boolean
+      no_llm:
+        description: '博客解读跳过 Gemini API，仅使用规则汇总'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+# 与 PR 定时汇总工作流共享写入锁，避免同一分钟内并行 git push 冲突
+concurrency:
+  group: repo-state-writer
+  cancel-in-progress: false
+
+jobs:
+  hourly-monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Resolve Asia/Shanghai run metadata
+        id: meta
+        run: |
+          REPORT_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          REPORT_STAMP=$(TZ=Asia/Shanghai date +%Y-%m-%d-%H%M)
+
+          RUN_RELEASE="${{ inputs.run_release_check }}"
+          if [ -z "$RUN_RELEASE" ]; then
+            RUN_RELEASE="true"
+          fi
+
+          RUN_BLOG="${{ inputs.run_blog_check }}"
+          if [ -z "$RUN_BLOG" ]; then
+            RUN_BLOG="true"
+          fi
+
+          echo "report_date=${REPORT_DATE}" >> "$GITHUB_OUTPUT"
+          echo "report_stamp=${REPORT_STAMP}" >> "$GITHUB_OUTPUT"
+          echo "run_release=${RUN_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "run_blog=${RUN_BLOG}" >> "$GITHUB_OUTPUT"
+          echo "blog_detail_path=reports/blogs/${REPORT_STAMP}.md" >> "$GITHUB_OUTPUT"
+          echo "blog_detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/blogs/${REPORT_STAMP}.md" >> "$GITHUB_OUTPUT"
+          echo "Timestamp=${REPORT_STAMP} (Asia/Shanghai), run_release=${RUN_RELEASE}, run_blog=${RUN_BLOG}"
+
+      # ==================== 消息 1：每小时发版监控（橙色卡片） ====================
+      - name: Check latest releases and push Feishu alert (Message 1)
+        id: release_step
+        if: steps.meta.outputs.run_release == 'true'
+        continue-on-error: true
+        env:
+          PYTHONPATH: src
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          RELEASE_REPOS: ${{ vars.RELEASE_REPOS || 'vllm-project/vllm' }}
+          DIGEST_TIMEZONE: 'Asia/Shanghai'
+        run: |
+          ARGS="--state-file state/releases.json --dump-card-json output/release_cards.json"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ "${{ inputs.force_release_notify }}" = "true" ]; then
+            ARGS="$ARGS --force-notify"
+          fi
+          if [ "${{ inputs.include_prerelease }}" = "true" ]; then
+            ARGS="$ARGS --include-prerelease"
+          fi
+          python -m digest.release_monitor $ARGS
+
+      # ==================== 消息 3：每小时官方博客监控与深度解读（紫色卡片） ====================
+      - name: Check official vLLM & SGLang blogs and generate CUDA digest
+        id: blog_step
+        if: steps.meta.outputs.run_blog == 'true'
+        continue-on-error: true
+        env:
+          PYTHONPATH: src
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'auto' }}
+          BLOG_SOURCES: ${{ vars.BLOG_SOURCES || 'vllm,sglang' }}
+          DIGEST_TIMEZONE: 'Asia/Shanghai'
+        run: |
+          ARGS="--state-file state/blogs.json --dry-run --output-brief output/blog_brief.md --output-detail ${{ steps.meta.outputs.blog_detail_path }} --dump-card-spec output/blog_card_spec.json --dump-card-json output/blog_cards.json --report-url ${{ steps.meta.outputs.blog_detail_url }}"
+          if [ "${{ inputs.dry_run }}" != "true" ]; then
+            ARGS="$ARGS --update-state"
+          fi
+          if [ "${{ inputs.force_blog_notify }}" = "true" ]; then
+            ARGS="$ARGS --force-latest 1"
+          fi
+          if [ "${{ inputs.no_llm }}" = "true" ]; then
+            ARGS="$ARGS --no-llm"
+          fi
+          python -m digest.blog_monitor $ARGS
+
+      # 先统一提交状态文件与新博客中文深度报告，确保卡片链接立即可访问
+      - name: Persist monitor state and blog report to repository
+        if: inputs.dry_run != true && (steps.release_step.outcome == 'success' || steps.blog_step.outcome == 'success')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "${{ steps.release_step.outcome }}" = "success" ] && [ -f "state/releases.json" ]; then
+            git add state/releases.json
+          fi
+          if [ "${{ steps.blog_step.outcome }}" = "success" ] && [ -f "state/blogs.json" ]; then
+            git add state/blogs.json
+          fi
+          if [ "${{ steps.blog_step.outcome }}" = "success" ] && [ -f "${{ steps.meta.outputs.blog_detail_path }}" ]; then
+            git add "${{ steps.meta.outputs.blog_detail_path }}"
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(hourly-monitor): update release/blog state & digest (${{ steps.meta.outputs.report_stamp }})"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "No new releases or official blog posts at ${{ steps.meta.outputs.report_stamp }}."
+          fi
+
+      - name: Push official blog summary card to Feishu (Message 3)
+        if: steps.meta.outputs.run_blog == 'true' && steps.blog_step.outcome == 'success' && inputs.dry_run != true
+        env:
+          PYTHONPATH: src
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+        run: |
+          if [ -f "output/blog_card_spec.json" ]; then
+            python -m digest.blog_monitor --send-spec output/blog_card_spec.json
+          else
+            echo "No new CUDA-relevant official blog posts to push."
+          fi
+
+      - name: Publish to GitHub Step Summary
+        if: always() && (hashFiles('reports/blogs/*.md') != '' || hashFiles('output/*.json') != '')
+        run: |
+          if [ -f "${{ steps.meta.outputs.blog_detail_path }}" ]; then
+            cat "${{ steps.meta.outputs.blog_detail_path }}" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f "output/release_cards.json" ]; then
+            echo "Detected new release(s) at ${{ steps.meta.outputs.report_stamp }} (Asia/Shanghai)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload artifacts when updates exist
+        if: always() && (hashFiles('output/blog_brief.md') != '' || hashFiles('output/release_cards.json') != '')
+        uses: actions/upload-artifact@v4
+        with:
+          name: hourly-monitor-${{ github.run_id }}
+          path: |
+            output/
+            ${{ steps.meta.outputs.blog_detail_path }}
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Fail job if release or blog check failed
+        if: steps.release_step.outcome == 'failure' || steps.blog_step.outcome == 'failure'
+        run: |
+          echo "Hourly monitor failed (release=${{ steps.release_step.outcome }}, blog=${{ steps.blog_step.outcome }}); see logs above."
+          exit 1
