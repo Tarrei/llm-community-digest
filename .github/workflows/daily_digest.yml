@@ -1,25 +1,49 @@
-name: vLLM & SGLang Digest (Wed & Fri)
+name: vLLM & SGLang Daily Monitor & Digest
 
 on:
   schedule:
-    # UTC 02:30 (周三、周五) = 北京时间 (Asia/Shanghai, UTC+8) 每周三、周五早上 10:30
-    # 回溯窗口默认自动适配：周三回溯 120h（覆盖上周五至本周三），周五回溯 48h（覆盖本周三至本周五）
-    # 注：GitHub Actions cron 在高峰期可能有数分钟调度延迟
-    - cron: '30 2 * * 3,5'
+    # UTC 02:30 = 北京时间 (Asia/Shanghai, UTC+8) 每天早上 10:30
+    # - 每天执行：vLLM & SGLang 最新 Release 发版检测（有新版则推送第 1 条橙色飞书卡片）
+    # - 每周三、周五额外执行：PR & RFC 芯片推理加速精选总结（推送第 2 条蓝色飞书卡片 + 完整深度报告链接）
+    - cron: '30 2 * * *'
   workflow_dispatch:
     inputs:
+      run_release_check:
+        description: '执行 Release 发版检测'
+        required: false
+        default: true
+        type: boolean
+      run_pr_digest:
+        description: '执行 PR/RFC 总结（auto=仅周三/周五执行，true=强制执行，false=跳过）'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - 'true'
+          - 'false'
       lookback_hours:
-        description: '回溯小时数（留空或填 auto 则自动：周三 120h / 周五 48h / 其他日期 72h）'
+        description: 'PR 回溯小时数（auto=周三 120h / 周五 48h / 其他日期 72h）'
         required: false
         default: 'auto'
         type: string
+      force_release_notify:
+        description: '强制推送当前最新 Release 提醒（用于测试发版卡片）'
+        required: false
+        default: false
+        type: boolean
+      include_prerelease:
+        description: 'Release 检测是否包含 Pre-release 预发布版本'
+        required: false
+        default: false
+        type: boolean
       dry_run:
-        description: '仅生成总结，不提交报告也不推送到飞书'
+        description: '仅试跑生成，不提交仓库文件也不推送到飞书'
         required: false
         default: false
         type: boolean
       no_llm:
-        description: '跳过 Gemini API，仅规则汇总'
+        description: 'PR 总结跳过 Gemini API，仅规则汇总'
         required: false
         default: false
         type: boolean
@@ -28,7 +52,7 @@ permissions:
   contents: write
 
 jobs:
-  digest:
+  monitor-and-digest:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -44,15 +68,82 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Compute report date (Asia/Shanghai)
+      - name: Resolve Asia/Shanghai schedule flags
         id: meta
         run: |
           REPORT_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          WEEKDAY=$(TZ=Asia/Shanghai date +%u)  # 1=Mon .. 3=Wed .. 5=Fri .. 7=Sun
+
+          RUN_RELEASE="${{ inputs.run_release_check }}"
+          if [ -z "$RUN_RELEASE" ]; then
+            RUN_RELEASE="true"
+          fi
+
+          DIGEST_MODE="${{ inputs.run_pr_digest }}"
+          if [ "$DIGEST_MODE" = "true" ]; then
+            SHOULD_RUN_DIGEST="true"
+          elif [ "$DIGEST_MODE" = "false" ]; then
+            SHOULD_RUN_DIGEST="false"
+          else
+            # auto (including scheduled runs): only Wednesday (3) and Friday (5)
+            if [ "$WEEKDAY" = "3" ] || [ "$WEEKDAY" = "5" ]; then
+              SHOULD_RUN_DIGEST="true"
+            else
+              SHOULD_RUN_DIGEST="false"
+            fi
+          fi
+
           echo "report_date=${REPORT_DATE}" >> "$GITHUB_OUTPUT"
+          echo "weekday=${WEEKDAY}" >> "$GITHUB_OUTPUT"
+          echo "run_release=${RUN_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "should_run_digest=${SHOULD_RUN_DIGEST}" >> "$GITHUB_OUTPUT"
           echo "detail_path=reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
           echo "detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
+          echo "Date=${REPORT_DATE} (weekday=${WEEKDAY}), run_release=${RUN_RELEASE}, should_run_digest=${SHOULD_RUN_DIGEST}"
 
-      - name: Generate ranked brief & detailed report
+      # ==================== Part 1: 每日发版监控（消息 1 · 橙色卡片） ====================
+      - name: Check latest releases and push Feishu alert (Message 1)
+        id: release_step
+        if: steps.meta.outputs.run_release == 'true'
+        continue-on-error: true
+        env:
+          PYTHONPATH: src
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
+          DIGEST_TIMEZONE: 'Asia/Shanghai'
+        run: |
+          ARGS="--state-file state/releases.json --dump-card-json output/release_cards.json"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ "${{ inputs.force_release_notify }}" = "true" ]; then
+            ARGS="$ARGS --force-notify"
+          fi
+          if [ "${{ inputs.include_prerelease }}" = "true" ]; then
+            ARGS="$ARGS --include-prerelease"
+          fi
+          python -m digest.release_monitor $ARGS
+
+      - name: Persist updated release state
+        if: steps.meta.outputs.run_release == 'true' && steps.release_step.outcome == 'success' && inputs.dry_run != true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/releases.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release-monitor): update tracked latest release versions"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "No new releases; state/releases.json unchanged."
+          fi
+
+      # ==================== Part 2: 周三/周五 PR & RFC 总结（消息 2 · 蓝色卡片） ====================
+      - name: Generate ranked PR/RFC brief & detailed report
+        id: digest_step
+        if: steps.meta.outputs.should_run_digest == 'true'
         env:
           PYTHONPATH: src
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -68,8 +159,8 @@ jobs:
           fi
           python -m digest.main $ARGS
 
-      - name: Publish detailed report to repository
-        if: inputs.dry_run != true && hashFiles('reports/*.md') != ''
+      - name: Publish detailed PR/RFC report to repository
+        if: steps.meta.outputs.should_run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -82,8 +173,8 @@ jobs:
             echo "Detailed report unchanged; skipping commit."
           fi
 
-      - name: Push concise brief card to Feishu
-        if: inputs.dry_run != true
+      - name: Push concise PR/RFC brief card to Feishu (Message 2)
+        if: steps.meta.outputs.should_run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
         env:
           PYTHONPATH: src
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
@@ -91,19 +182,27 @@ jobs:
         run: python -m digest.main --send-spec output/card_spec.json
 
       - name: Publish to GitHub Step Summary
-        if: always() && hashFiles('reports/*.md') != ''
+        if: always()
         run: |
           if [ -f "${{ steps.meta.outputs.detail_path }}" ]; then
             cat "${{ steps.meta.outputs.detail_path }}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Release check completed on ${{ steps.meta.outputs.report_date }} (weekday=${{ steps.meta.outputs.weekday }}); PR digest runs on Wed & Fri." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload digest artifacts
-        if: always() && hashFiles('output/brief.md') != ''
+      - name: Upload artifacts
+        if: always() && (hashFiles('output/*.md') != '' || hashFiles('output/*.json') != '')
         uses: actions/upload-artifact@v4
         with:
           name: community-digest-${{ github.run_id }}
           path: |
-            output/brief.md
-            output/cards.json
-            ${{ steps.meta.outputs.detail_path }}
+            output/
+            reports/${{ steps.meta.outputs.report_date }}.md
+          if-no-files-found: ignore
           retention-days: 30
+
+      - name: Fail job if release check failed
+        if: steps.release_step.outcome == 'failure'
+        run: |
+          echo "Release check step failed; see logs above."
+          exit 1

@@ -1,13 +1,13 @@
 # vLLM & SGLang 芯片推理加速精选与发版监控（GitHub Actions + Gemini + 飞书）
 
-本仓库包含两条独立的 GitHub Actions 自动化流水线，共同服务于自研 AI 芯片团队跟踪 `vllm-project/vllm` 与 `sgl-project/sglang` 社区动态：
+本仓库通过**单个统一工作流**（`.github/workflows/daily_digest.yml`），**每天北京时间早上 10:30**（`UTC 02:30`）自动运行，服务于自研 AI 芯片团队跟踪 `vllm-project/vllm` 与 `sgl-project/sglang` 主社区动态，两条消息**分别独立推送至飞书群**：
 
-1. **每日发版监控（`release_monitor.yml` · 每天北京时间 10:00，零大模型费用）**
-   - 每天自动检测 `vllm-project/vllm` 与 `sgl-project/sglang` 的最新正式 GitHub Release，并与 `state/releases.json` 中记录的历史版本比对；
-   - **仅当检测到新发版时**，向飞书群推送醒目的**橙色发版提醒卡片**（版本号变更、发布时间、Release Notes 摘要、性能数据标红、直达 Release Notes & 代码 Diff 链接），并自动写回 `state/releases.json` 防止重复推送。
-2. **PR / RFC 芯片加速精选（`daily_digest.yml` · 每周三、周五北京时间 10:30）**
-   - **飞书群精简卡片**：跨社区统一按自研芯片加速价值从高到低排序（`<P0>` 直接可迁移 → `<P1>` 算子/量化借鉴 → `<P2>` 生态跟踪），每条标出**适用主流模型**与**加粗标红的量化性能收益**，底部附直达本期完整深度报告的链接。
-   - **完整深度报告（`reports/YYYY-MM-DD.md`）**：工作流先将完整 Markdown 深度报告提交至仓库 `reports/` 目录，确认链接可访问后再推送飞书卡片。
+1. **消息 1 · 每日发版监控（每天 10:30 执行，零大模型费用）**
+   - 自动检测 `vllm-project/vllm` 与 `sgl-project/sglang` 最新正式 GitHub Release，并与 `state/releases.json` 比对；
+   - **仅当检测到新发版时**，向飞书群推送**橙色发版提醒卡片**（新旧版本对比、发布时间、Release Notes 摘要、性能数据标红、直达 Release Notes & 代码 Diff 链接），并更新 `state/releases.json` 防重复推送。
+2. **消息 2 · PR / RFC 芯片加速精选（仅每周三、周五 10:30 额外执行）**
+   - **飞书群精简卡片（蓝色）**：跨社区统一按自研芯片加速价值从高到低排序（`P0` → `P1` → `P2`），每条标出**适用主流模型**与**加粗标红的量化性能收益**，底部附直达本期完整深度报告的链接。
+   - **完整深度报告（`reports/YYYY-MM-DD.md`）**：先自动提交至仓库 `reports/` 目录，确认链接可访问后再推送飞书卡片。
    - **无缝时间窗口**：默认 `LOOKBACK_HOURS=auto`——**周三**回溯 **120 小时（5 天）**，**周五**回溯 **48 小时（2 天）**，不漏周末更新也不重复刷屏。
 
 > **权限说明**：本仓库为私有仓库，飞书群内需要点开完整深度报告链接的同事，请将其添加为本仓库 Collaborator（或按需开启 GitHub Pages / 设为公开仓库）。
