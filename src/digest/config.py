@@ -1,32 +1,17 @@
-"""Configuration management for the community digest pipeline."""
+"""Configuration management for the vLLM community digest pipeline."""
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime
 
 
-DEFAULT_REPOS = ("vllm-project/vllm", "sgl-project/sglang")
+DEFAULT_REPOS = ("vllm-project/vllm",)
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
-DEFAULT_MAX_ITEMS_PER_REPO = 40
-
-
-def resolve_auto_lookback_hours(now_local: datetime) -> int:
-    """Compute lookback window for a Wed/Fri schedule without gaps or overlap.
-
-    - Wednesday (weekday == 2): covers Fri 10:30 -> Wed 10:30 (5 days = 120h)
-    - Friday    (weekday == 4): covers Wed 10:30 -> Fri 10:30 (2 days = 48h)
-    - Other days (manual runs): default to 72h (3 days)
-    """
-    weekday = now_local.weekday()
-    if weekday == 2:  # Wednesday
-        return 120
-    if weekday == 4:  # Friday
-        return 48
-    return 72
+DEFAULT_LOOKBACK_HOURS = 24
+DEFAULT_MAX_ITEMS_PER_REPO = 45
 
 
 @dataclass(frozen=True)
@@ -34,7 +19,7 @@ class DigestConfig:
     """Runtime settings loaded from environment variables and CLI overrides."""
 
     repos: tuple[str, ...] = field(default_factory=lambda: DEFAULT_REPOS)
-    lookback_hours: int = 72
+    lookback_hours: int = DEFAULT_LOOKBACK_HOURS
     max_items_per_repo: int = DEFAULT_MAX_ITEMS_PER_REPO
     github_token: str | None = None
     gemini_api_key: str | None = None
@@ -52,6 +37,7 @@ class DigestConfig:
         max_items_per_repo: int | None = None,
         now_utc: datetime | None = None,
     ) -> DigestConfig:
+        del now_utc  # Retained for caller compatibility
         raw_repos = os.getenv("TARGET_REPOS", "").strip()
         if raw_repos:
             repos = tuple(r.strip() for r in raw_repos.split(",") if r.strip())
@@ -59,7 +45,6 @@ class DigestConfig:
             repos = DEFAULT_REPOS
 
         tz_name = (os.getenv("DIGEST_TIMEZONE") or DEFAULT_TIMEZONE).strip()
-        current_local = (now_utc or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz_name))
 
         env_hours = os.getenv("LOOKBACK_HOURS", "").strip().lower()
         if lookback_hours is not None:
@@ -67,7 +52,7 @@ class DigestConfig:
         elif env_hours and env_hours != "auto":
             hours = int(env_hours)
         else:
-            hours = resolve_auto_lookback_hours(current_local)
+            hours = DEFAULT_LOOKBACK_HOURS
 
         max_items = (
             max_items_per_repo

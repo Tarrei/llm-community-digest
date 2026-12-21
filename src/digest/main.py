@@ -27,13 +27,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--hours",
         type=int,
         default=None,
-        help="Lookback window in hours (default: auto — 120h on Wed, 48h on Fri, 72h otherwise).",
+        help="Lookback window in hours (overrides LOOKBACK_HOURS, default 24).",
     )
     parser.add_argument(
         "--max-items",
         type=int,
         default=None,
-        help="Max candidate items per repo (overrides MAX_ITEMS_PER_REPO, default 40).",
+        help="Max candidate items per repo (overrides MAX_ITEMS_PER_REPO, default 45).",
     )
     parser.add_argument(
         "--dry-run",
@@ -190,15 +190,24 @@ def run_pipeline(args: argparse.Namespace) -> int:
         args.output_brief.write_text(digest_result.brief_md + "\n", encoding="utf-8")
         logger.info("Saved brief Feishu Markdown to %s", args.output_brief)
 
+    def _display_repo_name(repo: str) -> str:
+        short = repo.split("/")[-1].lower()
+        if short == "vllm":
+            return "vLLM"
+        if short == "sglang":
+            return "SGLang"
+        return repo.split("/")[-1]
+
+    repo_title_prefix = " & ".join(_display_repo_name(r) for r in config.repos)
     counts_summary = " · ".join(
-        f"{repo.split('/')[-1]} {len(items)} 条" for repo, items in items_by_repo.items()
+        f"{_display_repo_name(repo)} {len(items)} 条" for repo, items in items_by_repo.items()
     )
     window_label = (
         f"近 {config.lookback_hours // 24} 天"
         if config.lookback_hours % 24 == 0
         else f"近 {config.lookback_hours}h"
     )
-    title = f"vLLM & SGLang 芯片推理加速精选 · {date_label} ({weekday_cn})"
+    title = f"{repo_title_prefix} 芯片推理加速日报 · {date_label} ({weekday_cn})"
     subtitle = f"{window_label} ({config.lookback_hours}h) · 按自研芯片加速价值排序 · {counts_summary}"
     model_label = (
         digest_result.model_used

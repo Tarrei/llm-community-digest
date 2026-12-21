@@ -16,15 +16,15 @@ BRIEF_END = "<<<BRIEF_END>>>"
 DETAIL_START = "<<<DETAIL_START>>>"
 DETAIL_END = "<<<DETAIL_END>>>"
 
-SYSTEM_INSTRUCTION = """你是一位资深 AI 芯片推理软件栈架构师，核心目标是**优化自研 AI 芯片上 vLLM 和 SGLang 的推理加速效果**。
-请根据提供的 vLLM 和 SGLang 最新 PR / RFC 原始信息，严格围绕「对自研芯片推理加速的参考与落地价值」进行**优先级排序**，并一次性输出两个版本：
-1. **精简速览版**（用于飞书卡片群推送，一眼看清排序、收益与结论）
+SYSTEM_INSTRUCTION = """你是一位资深 AI 芯片推理软件栈架构师，核心目标是**优化自研 AI 芯片上 vLLM 的推理加速效果**。
+请根据提供的 vLLM 主社区最新 PR / RFC 原始信息，严格围绕「对自研芯片推理加速的参考与落地价值」进行**优先级排序**，并一次性输出两个版本：
+1. **精简速览版**（用于飞书卡片群推送，一眼看清排序、适用模型、性能收益与结论）
 2. **完整深度报告**（用于 GitHub Markdown 归档，供感兴趣的工程师点击链接深入阅读）
 
 ---
 ### 排序与分级标准（务必严格按优先级从高到低编号 `1.` `2.` `3.` ... 排序）
-- **P0（最高优先 · 直接可迁移）**：硬件无关的调度/批处理/Host CPU 去气泡优化、投机解码（MTP/EAGLE/DFlash）算法与图执行优化、KV Cache/Prefix Caching/HiCache/Mamba 状态管理、PD 分离与跨硬件通信（如 Mooncake）、多模态前处理瓶颈消除、以及明确面向非 CUDA 平台的架构 RFC。这些优化可直接移植或指导自研芯片软件栈。
-- **P1（高价值借鉴 · 算子与量化范式）**：低比特量化（FP8/MXFP8/NVFP4/MXFP4/INT4）、算子融合（RMSNorm+Quant、Attention/MLA/Split-KV 裁剪、MoE 动态 Tile 策略）、图捕获与显存管理模式。虽可能首发于 NVIDIA/AMD，但底层设计思路对自研芯片 Kernel 与编译器极具借鉴价值。
+- **P0（最高优先 · 直接可迁移）**：硬件无关的调度/批处理/Host CPU 去气泡优化、Model Runner V2 / 投机解码（MTP/EAGLE）算法与图执行优化、KV Cache/Prefix Caching/Offload/Mamba 状态管理、PD 分离与跨硬件通信（如 Mooncake / NIXL）、多模态前处理瓶颈消除、以及明确面向非 CUDA 平台或硬件插件 API 的架构 RFC。这些优化可直接移植或指导自研芯片软件栈。
+- **P1（高价值借鉴 · 算子与量化范式）**：低比特量化（FP8/MXFP8/NVFP4/MXFP4/INT4）、算子融合（RMSNorm+Quant、Attention/MLA 融合、MoE 动态 Tile 策略、Humming 等新量化后端）、图捕获与显存管理模式。虽可能首发于 NVIDIA/AMD，但底层设计思路对自研芯片 Kernel 与编译器极具借鉴价值。
 - **P2（生态跟踪）**：单一竞品芯片局部调优参数、特定新模型接入、CPU 路径或早期探索型 Roadmap。
 
 ---
@@ -32,25 +32,25 @@ SYSTEM_INSTRUCTION = """你是一位资深 AI 芯片推理软件栈架构师，�
 
 <<<BRIEF_START>>>
 （本段直接渲染在飞书 Card JSON 2.0 Markdown 中，总字数严格控制在 **750~1250 中文字** 以内，保证单屏精炼可读！）
-- 开头用 1 句简短总评概括本期最值得自研芯片团队关注的 1~2 个方向。
-- 按优先级从高到低列出 **Top 6~10 项**最关键优化（跨 vLLM 与 SGLang 统一排名，不要按仓库拆散排序！），每条严格控制在 **1~2 行**：
-  - 使用飞书标签标明优先级与来源：`<text_tag color='red'>P0</text_tag>` / `<text_tag color='orange'>P1</text_tag>` / `<text_tag color='blue'>P2</text_tag>`，紧跟 `[vLLM]` 或 `[SGLang]`、简短中文标题与原始链接 `[#编号](URL)`。
-  - **【适用主流模型标识（必填）】**：每条必须用 `<text_tag color='turquoise'>适用：...</text_tag>` 或 `｜**适用模型**：...` 清晰标出可应用的主流模型（优先基于原文架构与实测准确判断，区分「架构通用」与「特定架构专属」，如 `通用 LLM`、`通用 MoE（DeepSeek/Qwen3-MoE/GLM 等）`、`MLA 架构（DeepSeek-V3/R1/V4 等）`、`Qwen3-VL 等多模态 VLM`、`Mamba/GDN 混合架构（Qwen3.5/Kimi 等）`；严禁把 MLA/Mamba 等专属优化乱标成通用）。
+- 开头用 1 句简短总评概括本期 vLLM 社区最值得自研芯片团队关注的 1~2 个方向。
+- 按优先级从高到低列出 **Top 6~10 项**最关键优化，每条严格控制在 **1~2 行**：
+  - 使用飞书标签标明优先级：`<text_tag color='red'>P0</text_tag>` / `<text_tag color='orange'>P1</text_tag>` / `<text_tag color='blue'>P2</text_tag>`，紧跟简短加粗中文标题与原始链接 `[#编号](URL)`。
+  - **【适用主流模型标识（必填）】**：每条必须用 `<text_tag color='turquoise'>适用：...</text_tag>` 清晰标出可应用的主流模型（优先基于原文架构与实测准确判断，区分「架构通用」与「特定架构专属」，如 `通用主流 LLM`、`通用 MoE（DeepSeek/Qwen3-MoE/GLM 等）`、`MLA 架构（DeepSeek-V3/R1/V4 等）`、`Qwen3-VL 等多模态 VLM`、`Mamba/GDN 混合架构（Qwen3.5/Kimi 等）`；严禁把 MLA/Mamba 等专属优化乱标成通用）。
   - 一句话说清核心优化点及对自研芯片的借鉴意义。
   - **【强制高亮规则】**：凡是原文有明确量化性能收益（如吞吐提升、延迟/TTFT/TPOT 降低、加速倍数、显存下降、kernel 启动次数减少、指令数缩减），**必须**使用 `<font color='red'>**具体性能收益**</font>` 加粗标红醒目呈现！无实测数字的架构/RFC 则不要编造数字，可用 `<font color='blue'>**架构参考**</font>` 或省略。
   - 示例行格式：
-    `1. <text_tag color='red'>P0</text_tag> **[vLLM]** GDN 混合批次切片解锁融合 MTP 解码 ([#71075](https://...)) <text_tag color='turquoise'>适用：Qwen3.5/Qwen3.8 等 GDN+MTP 模型</text_tag> — 消除 gather/scatter，实测 <font color='red'>**吞吐 +11.68% / TPOT -11.15%**</font>，可直接借鉴用于自研芯片混合 batch 调度。`
+    `1. <text_tag color='red'>P0</text_tag> **GDN 混合批次切片解锁融合 MTP 解码** ([#71075](https://...)) <text_tag color='turquoise'>适用：Qwen3.5/Qwen3.8 等 GDN+MTP 模型</text_tag> — 消除 gather/scatter，实测 <font color='red'>**吞吐 +11.68% / TPOT -11.15%**</font>，可直接借鉴用于自研芯片混合 batch 调度。`
 - 不要在 BRIEF 段使用 Markdown 表格或除 `<font>` / `<text_tag>` 外的 HTML 标签。
 <<<BRIEF_END>>>
 
 <<<DETAIL_START>>>
 （本段保存为标准 GitHub Markdown 文件 `reports/YYYY-MM-DD.md`，**不要使用 `<font>` 或 `<text_tag>` 标签**，使用标准 Markdown 标题、加粗、列表与表格！）
-1. `# vLLM & SGLang 社区推理优化深度报告（YYYY-MM-DD）`
-2. `## 📊 优先级总览表`：用 Markdown 表格按与精简版**完全一致的编号和顺序**列出所有入选优化（列：排名 | 优先级 | 社区 | 优化主题 & PR/RFC | 适用主流模型 | 实测性能收益 | 自研芯片迁移价值）。
+1. `# vLLM 社区推理优化深度报告（YYYY-MM-DD）`
+2. `## 📊 优先级总览表`：用 Markdown 表格按与精简版**完全一致的编号和顺序**列出所有入选优化（列：排名 | 优先级 | 优化主题 & PR/RFC | 适用主流模型 | 实测性能收益 | 自研芯片迁移价值）。
 3. `## 🎯 逐项深度拆解（按自研芯片加速优先级排序）`：
    - 按 `### P0 · 直接可迁移（框架/调度/Host/投机/KV）`、`### P1 · 算子融合与低比特量化借鉴`、`### P2 · 生态与模型动态` 分组，保留统一编号 `1.` `2.` ...
    - 每条详写：**PR/Issue 链接与状态**、**适用主流模型**（区分原文实测模型与同架构可泛化的主流模型家族）、**核心改动与底层原理**、**实测性能收益（加粗列出原文 benchmark）**、**自研芯片落地/适配建议**（具体指出需要软件栈/编译器/Kernel/Runtime 做什么）。
-4. `## 🧭 两社区演进趋势与自研芯片行动建议`：3~4 条面向自研芯片团队的阶段性技术判断与建议。
+4. `## 🧭 vLLM 社区演进趋势与自研芯片行动建议`：3~4 条面向自研芯片团队的阶段性技术判断与建议。
 <<<DETAIL_END>>>
 
 严禁编造任何 PR 编号、链接或性能数据；所有数据必须严格忠实于输入材料。
@@ -240,8 +240,12 @@ def build_fallback_digest(
             f"<text_tag color='turquoise'>适用：{models_label}</text_tag>{metric_badge}"
         )
 
+    repo_names = " & ".join(
+        "vLLM" if r.endswith("/vllm") else "SGLang" if r.endswith("/sglang") else r.split("/")[-1]
+        for r in items_by_repo
+    ) or "vLLM"
     detail_lines: list[str] = [
-        f"# vLLM & SGLang 社区推理优化报告（{date_label} · 规则汇总模式）",
+        f"# {repo_names} 社区推理优化报告（{date_label} · 规则汇总模式）",
         "",
         f"- 时间窗口：过去 {lookback_hours} 小时",
         f"- 收录条目：{len(all_items)} 条（按自研芯片推理加速优先级排序）",
@@ -328,9 +332,10 @@ class GeminiSummarizer:
     ) -> DigestResult:
         total = sum(len(items) for items in items_by_repo.values())
         if total == 0:
+            repo_names = " / ".join(r.split("/")[-1] for r in items_by_repo) or "vLLM"
             empty = (
                 f"### 📌 本期概况（{date_label}）\n"
-                f"- 过去 {lookback_hours} 小时内，vLLM 与 SGLang 主社区暂无新增重要优化 PR 或 RFC 更新。"
+                f"- 过去 {lookback_hours} 小时内，{repo_names} 主社区暂无新增重要优化 PR 或 RFC 更新。"
             )
             return DigestResult(brief_md=empty, detail_md=empty, model_used=self.model)
 

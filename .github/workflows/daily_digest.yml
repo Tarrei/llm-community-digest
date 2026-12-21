@@ -1,10 +1,10 @@
-name: vLLM & SGLang Daily Monitor & Digest
+name: vLLM Daily Monitor & Digest
 
 on:
   schedule:
     # UTC 02:30 = 北京时间 (Asia/Shanghai, UTC+8) 每天早上 10:30
-    # - 每天执行：vLLM & SGLang 最新 Release 发版检测（有新版则推送第 1 条橙色飞书卡片）
-    # - 每周三、周五额外执行：PR & RFC 芯片推理加速精选总结（推送第 2 条蓝色飞书卡片 + 完整深度报告链接）
+    # - 消息 1（每天检测）：vLLM 最新 Release 发版监控（有新版则推送橙色飞书卡片）
+    # - 消息 2（每天推送）：vLLM 过去 24h PR & RFC 芯片推理加速日报（推送蓝色飞书卡片 + 完整深度报告链接）
     - cron: '30 2 * * *'
   workflow_dispatch:
     inputs:
@@ -14,18 +14,14 @@ on:
         default: true
         type: boolean
       run_pr_digest:
-        description: '执行 PR/RFC 总结（auto=仅周三/周五执行，true=强制执行，false=跳过）'
+        description: '执行 PR/RFC 每日总结'
         required: false
-        default: 'auto'
-        type: choice
-        options:
-          - auto
-          - 'true'
-          - 'false'
+        default: true
+        type: boolean
       lookback_hours:
-        description: 'PR 回溯小时数（auto=周三 120h / 周五 48h / 其他日期 72h）'
+        description: 'PR 回溯小时数（默认 24，补跑可填 48/72）'
         required: false
-        default: 'auto'
+        default: '24'
         type: string
       force_release_notify:
         description: '强制推送当前最新 Release 提醒（用于测试发版卡片）'
@@ -68,38 +64,27 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Resolve Asia/Shanghai schedule flags
+      - name: Resolve Asia/Shanghai run flags
         id: meta
         run: |
           REPORT_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
-          WEEKDAY=$(TZ=Asia/Shanghai date +%u)  # 1=Mon .. 3=Wed .. 5=Fri .. 7=Sun
 
           RUN_RELEASE="${{ inputs.run_release_check }}"
           if [ -z "$RUN_RELEASE" ]; then
             RUN_RELEASE="true"
           fi
 
-          DIGEST_MODE="${{ inputs.run_pr_digest }}"
-          if [ "$DIGEST_MODE" = "true" ]; then
-            SHOULD_RUN_DIGEST="true"
-          elif [ "$DIGEST_MODE" = "false" ]; then
-            SHOULD_RUN_DIGEST="false"
-          else
-            # auto (including scheduled runs): only Wednesday (3) and Friday (5)
-            if [ "$WEEKDAY" = "3" ] || [ "$WEEKDAY" = "5" ]; then
-              SHOULD_RUN_DIGEST="true"
-            else
-              SHOULD_RUN_DIGEST="false"
-            fi
+          RUN_DIGEST="${{ inputs.run_pr_digest }}"
+          if [ -z "$RUN_DIGEST" ]; then
+            RUN_DIGEST="true"
           fi
 
           echo "report_date=${REPORT_DATE}" >> "$GITHUB_OUTPUT"
-          echo "weekday=${WEEKDAY}" >> "$GITHUB_OUTPUT"
           echo "run_release=${RUN_RELEASE}" >> "$GITHUB_OUTPUT"
-          echo "should_run_digest=${SHOULD_RUN_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "run_digest=${RUN_DIGEST}" >> "$GITHUB_OUTPUT"
           echo "detail_path=reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
           echo "detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
-          echo "Date=${REPORT_DATE} (weekday=${WEEKDAY}), run_release=${RUN_RELEASE}, should_run_digest=${SHOULD_RUN_DIGEST}"
+          echo "Date=${REPORT_DATE}, run_release=${RUN_RELEASE}, run_digest=${RUN_DIGEST}"
 
       # ==================== Part 1: 每日发版监控（消息 1 · 橙色卡片） ====================
       - name: Check latest releases and push Feishu alert (Message 1)
@@ -111,7 +96,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
-          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
+          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm' }}
           DIGEST_TIMEZONE: 'Asia/Shanghai'
         run: |
           ARGS="--state-file state/releases.json --dump-card-json output/release_cards.json"
@@ -140,17 +125,17 @@ jobs:
             echo "No new releases; state/releases.json unchanged."
           fi
 
-      # ==================== Part 2: 周三/周五 PR & RFC 总结（消息 2 · 蓝色卡片） ====================
+      # ==================== Part 2: 每日 PR & RFC 总结（消息 2 · 蓝色卡片） ====================
       - name: Generate ranked PR/RFC brief & detailed report
         id: digest_step
-        if: steps.meta.outputs.should_run_digest == 'true'
+        if: steps.meta.outputs.run_digest == 'true'
         env:
           PYTHONPATH: src
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
-          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
-          LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || 'auto' }}
+          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm' }}
+          LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || '24' }}
           DIGEST_TIMEZONE: 'Asia/Shanghai'
         run: |
           ARGS="--dry-run --output-brief output/brief.md --output-detail ${{ steps.meta.outputs.detail_path }} --dump-card-spec output/card_spec.json --dump-card-json output/cards.json --report-url ${{ steps.meta.outputs.detail_url }}"
@@ -160,13 +145,13 @@ jobs:
           python -m digest.main $ARGS
 
       - name: Publish detailed PR/RFC report to repository
-        if: steps.meta.outputs.should_run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
+        if: steps.meta.outputs.run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "${{ steps.meta.outputs.detail_path }}"
           if ! git diff --cached --quiet; then
-            git commit -m "docs(report): publish vLLM & SGLang digest for ${{ steps.meta.outputs.report_date }}"
+            git commit -m "docs(report): publish vLLM digest for ${{ steps.meta.outputs.report_date }}"
             git pull --rebase origin main
             git push origin main
           else
@@ -174,7 +159,7 @@ jobs:
           fi
 
       - name: Push concise PR/RFC brief card to Feishu (Message 2)
-        if: steps.meta.outputs.should_run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
+        if: steps.meta.outputs.run_digest == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
         env:
           PYTHONPATH: src
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
@@ -187,7 +172,7 @@ jobs:
           if [ -f "${{ steps.meta.outputs.detail_path }}" ]; then
             cat "${{ steps.meta.outputs.detail_path }}" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Release check completed on ${{ steps.meta.outputs.report_date }} (weekday=${{ steps.meta.outputs.weekday }}); PR digest runs on Wed & Fri." >> "$GITHUB_STEP_SUMMARY"
+            echo "Daily run completed on ${{ steps.meta.outputs.report_date }}." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload artifacts

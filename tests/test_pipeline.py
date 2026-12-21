@@ -398,26 +398,19 @@ def test_balanced_quota_and_stale_filtering() -> None:
     assert counts["open_pr"] == 4
 
 
-def test_auto_lookback_hours_for_wed_fri_schedule(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_daily_vllm_config(monkeypatch: pytest.MonkeyPatch) -> None:
     from digest.config import DigestConfig
 
+    monkeypatch.delenv("TARGET_REPOS", raising=False)
     monkeypatch.delenv("LOOKBACK_HOURS", raising=False)
 
-    # 2026-12-23 10:30 Asia/Shanghai == 2026-12-23 02:30 UTC (Wednesday) -> 120h (5 days)
-    wed_cfg = DigestConfig.from_env(now_utc=datetime(2026, 12, 23, 2, 30, tzinfo=timezone.utc))
-    assert wed_cfg.lookback_hours == 120
+    cfg = DigestConfig.from_env()
+    assert cfg.repos == ("vllm-project/vllm",)
+    assert cfg.lookback_hours == 24
 
-    # 2026-12-25 10:30 Asia/Shanghai == 2026-12-25 02:30 UTC (Friday) -> 48h (2 days)
-    fri_cfg = DigestConfig.from_env(now_utc=datetime(2026, 12, 25, 2, 30, tzinfo=timezone.utc))
-    assert fri_cfg.lookback_hours == 48
-
-    # 2026-12-21 10:30 Asia/Shanghai == 2026-12-21 02:30 UTC (Monday) -> 72h fallback
-    mon_cfg = DigestConfig.from_env(now_utc=datetime(2026, 12, 21, 2, 30, tzinfo=timezone.utc))
-    assert mon_cfg.lookback_hours == 72
-
-    # Explicit env value or CLI arg overrides auto
     monkeypatch.setenv("LOOKBACK_HOURS", "auto")
-    assert DigestConfig.from_env(now_utc=datetime(2026, 12, 23, 2, 30, tzinfo=timezone.utc)).lookback_hours == 120
-    assert DigestConfig.from_env(lookback_hours=36, now_utc=datetime(2026, 12, 23, 2, 30, tzinfo=timezone.utc)).lookback_hours == 36
+    assert DigestConfig.from_env().lookback_hours == 24
+    assert DigestConfig.from_env(lookback_hours=48).lookback_hours == 48
+
 
 
