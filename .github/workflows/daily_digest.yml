@@ -1,10 +1,10 @@
-name: vLLM Daily Monitor & Digest
+name: vLLM & SGLang Daily Monitor & Digest (CUDA)
 
 on:
   schedule:
     # UTC 02:30 = 北京时间 (Asia/Shanghai, UTC+8) 每天早上 10:30
     # - 消息 1（每天检测）：vLLM 最新 Release 发版监控（有新版则推送橙色飞书卡片）
-    # - 消息 2（每天推送）：vLLM 过去 24h PR & RFC 芯片推理加速日报（推送蓝色飞书卡片 + 完整深度报告链接）
+    # - 消息 2（每天推送）：vLLM & SGLang 过去 24h CUDA 生态 PR/RFC 推理加速日报（推送蓝色飞书卡片 + 完整深度报告链接）
     - cron: '30 2 * * *'
   workflow_dispatch:
     inputs:
@@ -14,7 +14,7 @@ on:
         default: true
         type: boolean
       run_pr_digest:
-        description: '执行 PR/RFC 每日总结'
+        description: '执行 PR/RFC 每日总结（vLLM & SGLang · 仅 CUDA 生态）'
         required: false
         default: true
         type: boolean
@@ -96,7 +96,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
-          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm' }}
+          RELEASE_REPOS: ${{ vars.RELEASE_REPOS || 'vllm-project/vllm' }}
           DIGEST_TIMEZONE: 'Asia/Shanghai'
         run: |
           ARGS="--state-file state/releases.json --dump-card-json output/release_cards.json"
@@ -125,7 +125,7 @@ jobs:
             echo "No new releases; state/releases.json unchanged."
           fi
 
-      # ==================== Part 2: 每日 PR & RFC 总结（消息 2 · 蓝色卡片） ====================
+      # ==================== Part 2: 每日 PR & RFC 总结（消息 2 · 蓝色卡片 · 仅 CUDA 生态） ====================
       - name: Generate ranked PR/RFC brief & detailed report
         id: digest_step
         if: steps.meta.outputs.run_digest == 'true'
@@ -134,7 +134,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
-          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm' }}
+          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
           LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || '24' }}
           DIGEST_TIMEZONE: 'Asia/Shanghai'
         run: |
@@ -151,7 +151,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "${{ steps.meta.outputs.detail_path }}"
           if ! git diff --cached --quiet; then
-            git commit -m "docs(report): publish vLLM digest for ${{ steps.meta.outputs.report_date }}"
+            git commit -m "docs(report): publish vLLM & SGLang CUDA digest for ${{ steps.meta.outputs.report_date }}"
             git pull --rebase origin main
             git push origin main
           else

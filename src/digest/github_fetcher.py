@@ -104,16 +104,70 @@ HIGH_SIGNAL_KEYWORDS = (
     "hopper",
     "b200",
     "gb200",
-    "rocm",
-    "tpu",
-    "npu",
-    "xpu",
+    "gb300",
+    "h100",
+    "h200",
+    "sm90",
+    "sm100",
+    "sm103",
+    "sm120",
+    "sm121",
+    "nvlink",
+    "nvls",
     "async",
     "overlap",
     "zero-overhead",
     "memory",
     "oom",
     "offload",
+)
+
+NON_CUDA_LABELS = frozenset(
+    {
+        "rocm",
+        "amd",
+        "xpu",
+        "intel",
+        "intel-gpu",
+        "cpu",
+        "tpu",
+        "hpu",
+        "gaudi",
+        "ascend",
+        "cann",
+        "musa",
+        "neuron",
+        "mps",
+        "metal",
+        "run-ci-xeon-extra",
+    }
+)
+
+CUDA_POSITIVE_LABELS = frozenset(
+    {
+        "nvidia",
+        "cuda",
+        "hopper",
+        "blackwell",
+        "flashinfer",
+        "flashmla",
+        "cutlass",
+        "trtllm",
+    }
+)
+
+NON_CUDA_TITLE_RE = re.compile(
+    r"(\[(rocm|amd|npu|ascend|cann|xpu|intel|intel-gpu|cpu|tpu|hpu|gaudi|mps|metal|neuron|musa|mlu|dcu|sycl)\]"
+    r"|\b(rocm|amd|npu|ascend|xpu|cpu-kernels|tpu|gaudi|mps)\s*:"
+    r"|\b(gfx\d{3,4}|mi\d{3}x?|cdna\d*|rdna\d*|aiter|ascend\s*\d*|910[bc]|xeon|amx|avx-?512|onednn|gaudi\d*|tpu-?v\d|trainium|inferentia|apple\s*silicon)\b)",
+    re.IGNORECASE,
+)
+
+CUDA_POSITIVE_TEXT_RE = re.compile(
+    r"\b(cuda|nvidia|hopper|blackwell|ampere|h100|h200|b100|b200|b300|gb10|gb200|gb300|"
+    r"sm_?(?:80|89|90|100|103|107|120|121)x?|cutlass|cublas|cudnn|cupti|nvlink|nvls|nvfp4|"
+    r"flashinfer|flashmla|trtllm|tensorrt|cuda\s+graph|cudagraph|cuda\s+vmm)\b",
+    re.IGNORECASE,
 )
 
 RFC_KEYWORDS = (
@@ -211,13 +265,43 @@ def has_high_signal(title: str, labels: list[str], body: str = "") -> bool:
     )
 
 
-def is_noise_item(title: str, author: str, labels: list[str]) -> bool:
-    """Filter out obvious low-signal maintenance/doc/bot/stale items unless active RFC/perf."""
+def is_non_cuda_item(title: str, labels: list[str], body: str = "") -> bool:
+    """Return True if an item specifically targets a non-CUDA hardware ecosystem.
+
+    Keeps CUDA/NVIDIA items and hardware-agnostic optimizations applicable to CUDA.
+    Also keeps cross-platform items that explicitly target NVIDIA/CUDA alongside others.
+    """
+    label_set = {lbl.lower() for lbl in labels}
+    has_cuda_label = bool(label_set & CUDA_POSITIVE_LABELS)
+    has_cuda_title = bool(CUDA_POSITIVE_TEXT_RE.search(title))
+    has_cuda_body = bool(CUDA_POSITIVE_TEXT_RE.search(body[:600]))
+
+    # 1. Explicit non-CUDA hardware tag/chip in title (e.g. [ROCm], [AMD], [NPU], [XPU], [CPU], gfx950, MI300X)
+    if NON_CUDA_TITLE_RE.search(title):
+        if not (has_cuda_title or has_cuda_label):
+            return True
+
+    # 2. Non-CUDA hardware labels without CUDA/NVIDIA co-targeting
+    if (label_set & NON_CUDA_LABELS) and not (has_cuda_label or has_cuda_title):
+        return True
+
+    # 3. Special handling for SGLang's auto-applied 'npu' label (can fire on CUDA PRs that guard `_is_npu`)
+    if "npu" in label_set and not (has_cuda_label or has_cuda_title or has_cuda_body):
+        return True
+
+    return False
+
+
+def is_noise_item(title: str, author: str, labels: list[str], body: str = "") -> bool:
+    """Filter out low-signal maintenance/doc/bot/stale items and non-CUDA-only items."""
     if author.lower() in BOT_AUTHORS:
         return True
 
     label_set = {lbl.lower() for lbl in labels}
     if label_set & {"stale", "inactive", "wontfix", "duplicate"}:
+        return True
+
+    if is_non_cuda_item(title, labels, body):
         return True
 
     if is_rfc_item(title, labels):
@@ -401,7 +485,7 @@ class GitHubFetcher:
                 item = self._normalize(repo, raw, default_kind=kind)
                 if item is None:
                     continue
-                if is_noise_item(item.title, item.author, item.labels):
+                if is_noise_item(item.title, item.author, item.labels, item.body_excerpt):
                     continue
                 # For newly opened PRs, require either high-signal domain match, RFC, or community discussion
                 if item.kind == "open_pr" and not (

@@ -398,19 +398,48 @@ def test_balanced_quota_and_stale_filtering() -> None:
     assert counts["open_pr"] == 4
 
 
-def test_default_daily_vllm_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    from digest.config import DigestConfig
+def test_default_daily_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    from digest.config import DEFAULT_RELEASE_REPOS, DigestConfig
 
     monkeypatch.delenv("TARGET_REPOS", raising=False)
     monkeypatch.delenv("LOOKBACK_HOURS", raising=False)
 
     cfg = DigestConfig.from_env()
-    assert cfg.repos == ("vllm-project/vllm",)
+    assert cfg.repos == ("vllm-project/vllm", "sgl-project/sglang")
+    assert DEFAULT_RELEASE_REPOS == ("vllm-project/vllm",)
     assert cfg.lookback_hours == 24
 
     monkeypatch.setenv("LOOKBACK_HOURS", "auto")
     assert DigestConfig.from_env().lookback_hours == 24
     assert DigestConfig.from_env(lookback_hours=48).lookback_hours == 48
+
+
+def test_cuda_only_hardware_filtering() -> None:
+    from digest.github_fetcher import is_non_cuda_item
+
+    # Non-CUDA PRs must be filtered out
+    assert is_non_cuda_item("[ROCm][Perf] Use larger MXFP4 MoE tiles on gfx950", ["rocm", "ready"])
+    assert is_non_cuda_item("[AMD] diffusion/wan: Fuse RMSNorm into RoPE on ROCm", ["amd"])
+    assert is_non_cuda_item("[XPU][Kernel] Add TorchInt4W4A16LinearKernel", ["intel-gpu"])
+    assert is_non_cuda_item("[Perf] [CPU] cpu-kernels: Add MXFP4 W4A8 INT8 fast path", ["intel", "cpu"])
+    assert is_non_cuda_item("[Fix] [NPU] attention: Use shared index length for A5 FP8", ["npu"])
+    assert is_non_cuda_item("[TPU] Optimize Pallas flash attention kernel", ["tpu"])
+    assert is_non_cuda_item("Add Ascend 910B CANN kernel", [])
+    assert is_noise_item("[ROCm][Perf] Add fused_moe config for MI300X", "dev", ["rocm"])
+
+    # CUDA & hardware-agnostic CUDA-applicable PRs must be kept
+    assert not is_non_cuda_item("[Perf][MoE] Prefer Humming over Marlin on SM12x", ["ready", "gpt-oss"])
+    assert not is_non_cuda_item("[Perf][NVIDIA] fa4: Bound varlen split-KV combine", ["jit-kernel"])
+    assert not is_non_cuda_item("[Perf][GDN] Slice spec-prefix mixed batches for fused MTP", ["ready"])
+    # Cross-platform RFC that explicitly targets NVIDIA alongside ROCm is kept
+    assert not is_non_cuda_item("[RFC]: Live engine reconfiguration", ["rocm", "RFC", "nvidia"])
+    # SGLang CUDA Graph PR with noisy auto-applied 'npu' label is kept when body targets CUDA
+    assert not is_non_cuda_item(
+        "[Perf] dspark: Reduce decode host CPU overhead and inter-graph GPU bubbles",
+        ["npu", "jit-kernel"],
+        "In low-latency DSpark speculative decoding with CUDA graphs...",
+    )
+
 
 
 

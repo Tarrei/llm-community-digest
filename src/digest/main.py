@@ -207,8 +207,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
         if config.lookback_hours % 24 == 0
         else f"近 {config.lookback_hours}h"
     )
-    title = f"{repo_title_prefix} 芯片推理加速日报 · {date_label} ({weekday_cn})"
-    subtitle = f"{window_label} ({config.lookback_hours}h) · 按自研芯片加速价值排序 · {counts_summary}"
+    title = f"{repo_title_prefix} CUDA 生态推理加速日报 · {date_label} ({weekday_cn})"
+    subtitle = f"{window_label} ({config.lookback_hours}h) · 仅 CUDA 生态 · 按加速价值排序 · {counts_summary}"
     model_label = (
         digest_result.model_used
         or (config.gemini_model if (use_llm and config.gemini_api_key) else "规则汇总")

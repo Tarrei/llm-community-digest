@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from digest.config import DEFAULT_REPOS, DEFAULT_TIMEZONE
+from digest.config import DEFAULT_RELEASE_REPOS, DEFAULT_TIMEZONE
 from digest.feishu import FeishuPusher, build_feishu_card_payload
 from digest.github_fetcher import GITHUB_API_BASE
 
@@ -363,8 +363,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def run_monitor(args: argparse.Namespace) -> int:
-    raw_repos = os.getenv("TARGET_REPOS", "").strip()
-    repos = tuple(r.strip() for r in raw_repos.split(",") if r.strip()) if raw_repos else DEFAULT_REPOS
+    raw_repos = (os.getenv("RELEASE_REPOS") or os.getenv("TARGET_REPOS") or "").strip()
+    repos = (
+        tuple(r.strip() for r in raw_repos.split(",") if r.strip())
+        if raw_repos
+        else DEFAULT_RELEASE_REPOS
+    )
     tz_name = (os.getenv("DIGEST_TIMEZONE") or DEFAULT_TIMEZONE).strip()
     github_token = os.getenv("GITHUB_TOKEN") or None
     webhook_url = (os.getenv("FEISHU_WEBHOOK_URL") or "").strip() or None

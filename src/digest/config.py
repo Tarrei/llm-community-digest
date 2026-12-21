@@ -7,11 +7,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 
-DEFAULT_REPOS = ("vllm-project/vllm",)
+DEFAULT_REPOS = ("vllm-project/vllm", "sgl-project/sglang")
+DEFAULT_RELEASE_REPOS = ("vllm-project/vllm",)
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 DEFAULT_LOOKBACK_HOURS = 24
-DEFAULT_MAX_ITEMS_PER_REPO = 45
+DEFAULT_MAX_ITEMS_PER_REPO = 40
 
 
 @dataclass(frozen=True)
