@@ -240,6 +240,7 @@ class FeishuPusher:
         markdown_content: str,
         detail_url: str | None = None,
         footer_markdown: str | None = None,
+        template: str = "blue",
         max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
     ) -> list[dict[str, Any]]:
         """Build one or more Card 2.0 payloads respecting Feishu's 20 KB limit."""
@@ -258,6 +259,7 @@ class FeishuPusher:
                 markdown_body=chunk,
                 detail_url=detail_url if is_last else None,
                 footer_markdown=footer_markdown if is_last else None,
+                template=template,
                 secret=self.secret,
             )
             payload_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
@@ -278,6 +280,7 @@ class FeishuPusher:
         markdown_content: str,
         detail_url: str | None = None,
         footer_markdown: str | None = None,
+        template: str = "blue",
     ) -> list[dict[str, Any]]:
         """Send digest cards sequentially to Feishu webhook with retries."""
         payloads = self.build_cards(
@@ -286,6 +289,7 @@ class FeishuPusher:
             markdown_content=markdown_content,
             detail_url=detail_url,
             footer_markdown=footer_markdown,
+            template=template,
         )
 
         responses: list[dict[str, Any]] = []
