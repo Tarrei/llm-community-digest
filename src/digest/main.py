@@ -200,7 +200,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
     )
     title = f"vLLM & SGLang 芯片推理加速精选 · {date_label} ({weekday_cn})"
     subtitle = f"{window_label} ({config.lookback_hours}h) · 按自研芯片加速价值排序 · {counts_summary}"
-    model_label = config.gemini_model if (use_llm and config.gemini_api_key) else "规则汇总"
+    model_label = (
+        digest_result.model_used
+        or (config.gemini_model if (use_llm and config.gemini_api_key) else "规则汇总")
+    )
     footer = build_footer(config.repos, date_label, model_label)
     detail_url = resolve_report_url(args.report_url, args.output_detail)
 
