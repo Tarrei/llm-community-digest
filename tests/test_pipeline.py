@@ -251,7 +251,9 @@ def test_summarizer_fallback_and_fence_stripping() -> None:
     )
     assert "[#4242](https://github.com/sgl-project/sglang/issues/4242)" in res.brief_md
     assert "<text_tag color='red'>P0</text_tag>" in res.brief_md
+    assert "<text_tag color='turquoise'>适用：" in res.brief_md
     assert "<font color='red'>**+25%**</font>" in res.brief_md
+    assert "适用主流模型" in res.detail_md
     assert "优先级总览表" in res.detail_md
     assert build_fallback_digest({}, date_label="2026-12-21", lookback_hours=48).brief_md
     assert _strip_outer_markdown_fence("```markdown\n### Hello\n```") == "### Hello"
