@@ -26,13 +26,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--hours",
         type=int,
         default=None,
-        help="Lookback window in hours (overrides LOOKBACK_HOURS, default 24).",
+        help="Lookback window in hours (default: auto — 120h on Wed, 48h on Fri, 72h otherwise).",
     )
     parser.add_argument(
         "--max-items",
         type=int,
         default=None,
-        help="Max candidate items per repo (overrides MAX_ITEMS_PER_REPO, default 35).",
+        help="Max candidate items per repo (overrides MAX_ITEMS_PER_REPO, default 40).",
     )
     parser.add_argument(
         "--dry-run",
@@ -67,15 +67,17 @@ def build_footer(repos: tuple[str, ...], date_label: str, model_label: str) -> s
 
 
 def run_pipeline(args: argparse.Namespace) -> int:
+    now_utc = datetime.now(timezone.utc)
     config = DigestConfig.from_env(
         lookback_hours=args.hours,
         max_items_per_repo=args.max_items,
+        now_utc=now_utc,
     )
 
-    now_utc = datetime.now(timezone.utc)
     local_tz = ZoneInfo(config.timezone)
     now_local = now_utc.astimezone(local_tz)
     date_label = now_local.strftime("%Y-%m-%d")
+    weekday_cn = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")[now_local.weekday()]
 
     fetcher = GitHubFetcher(token=config.github_token)
     items_by_repo: dict[str, list[CommunityItem]] = {}
@@ -112,8 +114,13 @@ def run_pipeline(args: argparse.Namespace) -> int:
     counts_summary = " · ".join(
         f"{repo.split('/')[-1]} {len(items)} 条" for repo, items in items_by_repo.items()
     )
-    title = f"vLLM & SGLang 社区优化日报 · {date_label}"
-    subtitle = f"过去 {config.lookback_hours}h 精选 · {counts_summary}"
+    window_label = (
+        f"近 {config.lookback_hours // 24} 天"
+        if config.lookback_hours % 24 == 0
+        else f"近 {config.lookback_hours}h"
+    )
+    title = f"vLLM & SGLang 社区优化精选 · {date_label} ({weekday_cn})"
+    subtitle = f"{window_label} ({config.lookback_hours}h) · {counts_summary}"
     model_label = config.gemini_model if (use_llm and config.gemini_api_key) else "规则汇总"
     footer = build_footer(config.repos, date_label, model_label)
 

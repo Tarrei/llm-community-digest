@@ -1,16 +1,17 @@
-name: Daily vLLM & SGLang Digest
+name: vLLM & SGLang Digest (Wed & Fri)
 
 on:
   schedule:
-    # UTC 02:30 = 北京时间 (Asia/Shanghai, UTC+8) 每天早上 10:30
+    # UTC 02:30 (周三、周五) = 北京时间 (Asia/Shanghai, UTC+8) 每周三、周五早上 10:30
+    # 回溯窗口默认自动适配：周三回溯 120h（覆盖上周五至本周三），周五回溯 48h（覆盖本周三至本周五）
     # 注：GitHub Actions cron 在高峰期可能有数分钟调度延迟
-    - cron: '30 2 * * *'
+    - cron: '30 2 * * 3,5'
   workflow_dispatch:
     inputs:
       lookback_hours:
-        description: '回溯小时数（默认 24，周末或补跑可设为 48/72）'
+        description: '回溯小时数（留空或填 auto 则自动：周三 120h / 周五 48h / 其他日期 72h）'
         required: false
-        default: '24'
+        default: 'auto'
         type: string
       dry_run:
         description: '仅生成总结，不推送到飞书'
@@ -43,7 +44,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Generate and push daily digest
+      - name: Generate and push digest
         env:
           PYTHONPATH: src
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,7 +53,7 @@ jobs:
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
           TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
-          LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || '24' }}
+          LOOKBACK_HOURS: ${{ inputs.lookback_hours || vars.LOOKBACK_HOURS || 'auto' }}
           DIGEST_TIMEZONE: 'Asia/Shanghai'
         run: |
           ARGS="--output output/digest.md --dump-card-json output/cards.json"
@@ -72,7 +73,7 @@ jobs:
         if: always() && hashFiles('output/digest.md') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: daily-digest-${{ github.run_id }}
+          name: community-digest-${{ github.run_id }}
           path: |
             output/digest.md
             output/cards.json

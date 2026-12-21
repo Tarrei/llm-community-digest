@@ -12,7 +12,7 @@ from digest.github_fetcher import CommunityItem
 logger = logging.getLogger(__name__)
 
 SYSTEM_INSTRUCTION = """你是一位资深大模型推理系统架构师，长期深度跟踪 vLLM 和 SGLang 社区演进。
-你的任务是根据提供的 GitHub PR 和 RFC/Issue 原始信息，为工程团队撰写一份高信息密度、结构清晰的中文每日技术优化总结，用于直接渲染在飞书卡片（Card JSON 2.0 Markdown）中。
+你的任务是根据提供的 GitHub PR 和 RFC/Issue 原始信息，为工程团队撰写一份高信息密度、结构清晰的中文社区技术优化总结（每周三、周五定期推送），用于直接渲染在飞书卡片（Card JSON 2.0 Markdown）中。
 
 输出要求：
 1. **精准筛选与去噪**：
@@ -23,11 +23,11 @@ SYSTEM_INSTRUCTION = """你是一位资深大模型推理系统架构师，长�
    - 不要使用 Markdown 表格（移动端飞书卡片易错位），不要输出原始 HTML 标签（如 `<div>`/`<br>`），不要输出最外层 ```markdown 代码块。
    - 每一条必须附带准确的原始 PR/Issue 编号与可点击链接，严禁编造链接或性能数据；如原文提供了 benchmark 收益（如吞吐提升 X%、延迟降低 Y ms），务必明确列出。
 3. **固定输出结构**：
-   - `### 🔥 今日核心看点`：精选 3~5 条跨社区最值得关注的重磅优化或 RFC（每条 1~2 句话直击本质）。
+   - `### 🔥 本期核心看点`：精选 3~5 条跨社区最值得关注的重磅优化或 RFC（每条 1~2 句话直击本质）。
    - `### 🚀 vLLM 社区动态`：按 **RFC / 架构演进**、**性能与 Kernel 优化**、**特性与生态扩展** 分组（没有内容的分组可省略）。
    - `### ⚡ SGLang 社区动态`：同上结构。
-   - `### 🧭 社区趋势与对比观察`：2~3 条简短点评，指出两社区当日重合发力点或差异化路线。
-4. 控制整体篇幅精炼可读（建议 1200~2600 中文字左右），避免空话套话，直接讲清楚「改了什么、核心原理、预期收益」。
+   - `### 🧭 社区趋势与对比观察`：2~3 条简短点评，指出两社区本期重合发力点或差异化路线。
+4. 控制整体篇幅精炼可读（建议 1400~2800 中文字左右），避免空话套话，直接讲清楚「改了什么、核心原理、预期收益」。
 """
 
 
@@ -38,9 +38,14 @@ def format_items_for_prompt(
     lookback_hours: int,
 ) -> str:
     """Serialize fetched GitHub items into a compact, structured LLM prompt."""
+    window_desc = (
+        f"过去 {lookback_hours // 24} 天（{lookback_hours} 小时）"
+        if lookback_hours % 24 == 0
+        else f"过去 {lookback_hours} 小时"
+    )
     lines: list[str] = [
         f"报告日期：{date_label}（北京时间）",
-        f"数据时间窗口：过去 {lookback_hours} 小时（RFC 覆盖最近 48 小时活跃更新）",
+        f"数据时间窗口：{window_desc}（RFC 同步覆盖近期活跃更新）",
         "",
     ]
     kind_labels = {
@@ -145,7 +150,7 @@ class GeminiSummarizer:
         total = sum(len(items) for items in items_by_repo.values())
         if total == 0:
             return (
-                f"### 📌 今日概况（{date_label}）\n"
+                f"### 📌 本期概况（{date_label}）\n"
                 f"- 过去 {lookback_hours} 小时内，vLLM 与 SGLang 主社区暂无新增重要优化 PR 或 RFC 更新。"
             )
 
