@@ -151,6 +151,7 @@ def build_feishu_card_payload(
     subtitle: str,
     markdown_body: str,
     detail_url: str | None = None,
+    detail_link_label: str | None = None,
     footer_markdown: str | None = None,
     template: str = "blue",
     secret: str | None = None,
@@ -164,14 +165,15 @@ def build_feishu_card_payload(
         }
     ]
     if detail_url:
+        link_text = (
+            detail_link_label
+            or "点击查看本期完整深度报告（含原理拆解、Benchmark 与自研芯片迁移评估） →"
+        )
         elements.append({"tag": "hr"})
         elements.append(
             {
                 "tag": "markdown",
-                "content": (
-                    f"📖 **[点击查看本期完整深度报告（含原理拆解、Benchmark 与自研芯片迁移评估） →]"
-                    f"({detail_url})**"
-                ),
+                "content": f"📖 **[{link_text}]({detail_url})**",
             }
         )
     if footer_markdown:
@@ -239,6 +241,7 @@ class FeishuPusher:
         subtitle: str,
         markdown_content: str,
         detail_url: str | None = None,
+        detail_link_label: str | None = None,
         footer_markdown: str | None = None,
         template: str = "blue",
         max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
@@ -258,6 +261,7 @@ class FeishuPusher:
                 subtitle=subtitle,
                 markdown_body=chunk,
                 detail_url=detail_url if is_last else None,
+                detail_link_label=detail_link_label if is_last else None,
                 footer_markdown=footer_markdown if is_last else None,
                 template=template,
                 secret=self.secret,
@@ -279,6 +283,7 @@ class FeishuPusher:
         subtitle: str,
         markdown_content: str,
         detail_url: str | None = None,
+        detail_link_label: str | None = None,
         footer_markdown: str | None = None,
         template: str = "blue",
     ) -> list[dict[str, Any]]:
@@ -288,6 +293,7 @@ class FeishuPusher:
             subtitle=subtitle,
             markdown_content=markdown_content,
             detail_url=detail_url,
+            detail_link_label=detail_link_label,
             footer_markdown=footer_markdown,
             template=template,
         )

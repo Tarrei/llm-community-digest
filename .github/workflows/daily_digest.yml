@@ -1,4 +1,4 @@
-name: vLLM & SGLang Daily Monitor & PR Digest (CUDA)
+name: vLLM & SGLang Daily Monitor, PR & Blog Digest (CUDA)
 
 on:
   schedule:
@@ -6,16 +6,17 @@ on:
     # - 消息 1（每天检测）：vLLM 最新 Release 发版监控（有新版则推送橙色飞书卡片）
     # - 消息 2（每周一、周三、周五推送）：vLLM & SGLang CUDA 生态 PR 推理加速精选（蓝色飞书卡片 + 完整深度报告链接）
     #   自动无缝回溯：周一 72h（覆盖周五→周一）/ 周三 48h（周一→周三）/ 周五 48h（周三→周五）
+    # - 消息 3（每天检测）：vLLM & SGLang/LMSYS 官方技术博客监控与深度解读（有 CUDA 新文即推紫色飞书卡片 + 中文深度报告链接）
     - cron: '30 2 * * *'
   workflow_dispatch:
     inputs:
       run_release_check:
-        description: '执行 Release 发版检测'
+        description: '执行 Release 发版检测（消息 1）'
         required: false
         default: true
         type: boolean
       run_pr_digest:
-        description: '执行 CUDA PR 总结（auto=仅周一/周三/周五执行，true=强制执行，false=跳过）'
+        description: '执行 CUDA PR 总结（消息 2：auto=仅周一/周三/周五执行，true=强制执行，false=跳过）'
         required: false
         default: 'auto'
         type: choice
@@ -23,6 +24,11 @@ on:
           - auto
           - 'true'
           - 'false'
+      run_blog_check:
+        description: '执行官方技术博客监控与解读（消息 3）'
+        required: false
+        default: true
+        type: boolean
       lookback_hours:
         description: 'PR 回溯小时数（auto=周一 72h / 周三 48h / 周五 48h）'
         required: false
@@ -30,6 +36,11 @@ on:
         type: string
       force_release_notify:
         description: '强制推送当前最新 Release 提醒（用于测试发版卡片）'
+        required: false
+        default: false
+        type: boolean
+      force_blog_notify:
+        description: '强制解读每个官方博客最新 1 篇 CUDA 文章（用于测试博客卡片）'
         required: false
         default: false
         type: boolean
@@ -44,7 +55,7 @@ on:
         default: false
         type: boolean
       no_llm:
-        description: 'PR 总结跳过 Gemini API，仅规则汇总'
+        description: '跳过 Gemini API，仅使用规则汇总'
         required: false
         default: false
         type: boolean
@@ -55,7 +66,7 @@ permissions:
 jobs:
   monitor-and-digest:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -80,6 +91,11 @@ jobs:
             RUN_RELEASE="true"
           fi
 
+          RUN_BLOG="${{ inputs.run_blog_check }}"
+          if [ -z "$RUN_BLOG" ]; then
+            RUN_BLOG="true"
+          fi
+
           DIGEST_MODE="${{ inputs.run_pr_digest }}"
           if [ "$DIGEST_MODE" = "true" ]; then
             SHOULD_RUN_DIGEST="true"
@@ -98,9 +114,12 @@ jobs:
           echo "weekday=${WEEKDAY}" >> "$GITHUB_OUTPUT"
           echo "run_release=${RUN_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "should_run_digest=${SHOULD_RUN_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "run_blog=${RUN_BLOG}" >> "$GITHUB_OUTPUT"
           echo "detail_path=reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
           echo "detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
-          echo "Date=${REPORT_DATE} (weekday=${WEEKDAY}), run_release=${RUN_RELEASE}, should_run_digest=${SHOULD_RUN_DIGEST}"
+          echo "blog_detail_path=reports/blogs/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
+          echo "blog_detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/blogs/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
+          echo "Date=${REPORT_DATE} (weekday=${WEEKDAY}), run_release=${RUN_RELEASE}, should_run_digest=${SHOULD_RUN_DIGEST}, run_blog=${RUN_BLOG}"
 
       # ==================== Part 1: 每日发版监控（消息 1 · 橙色卡片） ====================
       - name: Check latest releases and push Feishu alert (Message 1)
@@ -172,7 +191,7 @@ jobs:
             git pull --rebase origin main
             git push origin main
           else
-            echo "Detailed report unchanged; skipping commit."
+            echo "Detailed PR report unchanged; skipping commit."
           fi
 
       - name: Push concise CUDA PR brief card to Feishu (Message 2)
@@ -183,13 +202,79 @@ jobs:
           FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
         run: python -m digest.main --send-spec output/card_spec.json
 
+      # ==================== Part 3: 每日官方博客监控与深度解读（消息 3 · 紫色卡片） ====================
+      - name: Check official vLLM & SGLang blogs and generate CUDA digest
+        id: blog_step
+        if: steps.meta.outputs.run_blog == 'true'
+        continue-on-error: true
+        env:
+          PYTHONPATH: src
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-helium' }}
+          BLOG_SOURCES: ${{ vars.BLOG_SOURCES || 'vllm,sglang' }}
+          DIGEST_TIMEZONE: 'Asia/Shanghai'
+        run: |
+          if [ "${{ steps.meta.outputs.should_run_digest }}" = "true" ] && [ "${{ inputs.no_llm }}" != "true" ]; then
+            echo "Pacing 8s after PR digest before checking official blogs..."
+            sleep 8
+          fi
+          ARGS="--state-file state/blogs.json --dry-run --output-brief output/blog_brief.md --output-detail ${{ steps.meta.outputs.blog_detail_path }} --dump-card-spec output/blog_card_spec.json --dump-card-json output/blog_cards.json --report-url ${{ steps.meta.outputs.blog_detail_url }}"
+          if [ "${{ inputs.dry_run }}" != "true" ]; then
+            ARGS="$ARGS --update-state"
+          fi
+          if [ "${{ inputs.force_blog_notify }}" = "true" ]; then
+            ARGS="$ARGS --force-latest 1"
+          fi
+          if [ "${{ inputs.no_llm }}" = "true" ]; then
+            ARGS="$ARGS --no-llm"
+          fi
+          python -m digest.blog_monitor $ARGS
+
+      - name: Publish blog deep-dive report and state to repository
+        if: steps.meta.outputs.run_blog == 'true' && steps.blog_step.outcome == 'success' && inputs.dry_run != true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f "state/blogs.json" ]; then
+            git add state/blogs.json
+          fi
+          if [ -f "${{ steps.meta.outputs.blog_detail_path }}" ]; then
+            git add "${{ steps.meta.outputs.blog_detail_path }}"
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "docs(blog): update official blog state & CUDA digest for ${{ steps.meta.outputs.report_date }}"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "No new official blogs; state/blogs.json unchanged."
+          fi
+
+      - name: Push official blog summary card to Feishu (Message 3)
+        if: steps.meta.outputs.run_blog == 'true' && steps.blog_step.outcome == 'success' && inputs.dry_run != true
+        env:
+          PYTHONPATH: src
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+        run: |
+          if [ -f "output/blog_card_spec.json" ]; then
+            python -m digest.blog_monitor --send-spec output/blog_card_spec.json
+          else
+            echo "No new CUDA-relevant official blog posts to push today."
+          fi
+
       - name: Publish to GitHub Step Summary
         if: always()
         run: |
           if [ -f "${{ steps.meta.outputs.detail_path }}" ]; then
             cat "${{ steps.meta.outputs.detail_path }}" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Release check completed on ${{ steps.meta.outputs.report_date }} (weekday=${{ steps.meta.outputs.weekday }}); CUDA PR digest runs on Mon/Wed/Fri." >> "$GITHUB_STEP_SUMMARY"
+            echo "Daily monitor completed on ${{ steps.meta.outputs.report_date }} (weekday=${{ steps.meta.outputs.weekday }}); CUDA PR digest runs on Mon/Wed/Fri." >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "${{ steps.meta.outputs.blog_detail_path }}" ]; then
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            cat "${{ steps.meta.outputs.blog_detail_path }}" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload artifacts
@@ -200,11 +285,12 @@ jobs:
           path: |
             output/
             reports/${{ steps.meta.outputs.report_date }}.md
+            reports/blogs/${{ steps.meta.outputs.report_date }}.md
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Fail job if release check failed
-        if: steps.release_step.outcome == 'failure'
+      - name: Fail job if release or blog check failed
+        if: steps.release_step.outcome == 'failure' || steps.blog_step.outcome == 'failure'
         run: |
-          echo "Release check step failed; see logs above."
+          echo "One or more monitor steps failed (release=${{ steps.release_step.outcome }}, blog=${{ steps.blog_step.outcome }}); see logs above."
           exit 1
