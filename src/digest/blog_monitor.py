@@ -1,13 +1,15 @@
-"""Daily official blog monitor & CUDA-focused summarizer for vLLM and SGLang/LMSYS.
+"""Hourly official blog monitor & CUDA-transferable tech summarizer for vLLM and SGLang/LMSYS.
 
 Tracks newly published technical blog posts via official sitemaps:
 - vLLM Official Blog: https://blog.vllm.ai/sitemap.xml -> https://vllm.ai/blog/YYYY-MM-DD-<slug>
 - SGLang / LMSYS Blog: https://lmsys.org/sitemap.xml -> https://www.lmsys.org/blog/YYYY-MM-DD-<slug>
 
-Only fetches & summarizes newly published CUDA-ecosystem / general inference optimization posts
-(skipping non-CUDA hardware spotlights and pure event recaps), generates a concise Feishu Card 2.0
-(purple header) + a full Chinese Markdown deep-dive report committed to `reports/blogs/YYYY-MM-DD.md`,
-and persists seen URLs in `state/blogs.json`.
+Accepts technical blogs regardless of the article's original hardware platform (NVIDIA, AMD, Ascend,
+TPU, Intel, etc.), skips pure event/hiring announcements, and focuses on extracting architecture,
+algorithm, quantization, scheduling, KV-cache, and system techniques usable/transferable in the
+CUDA ecosystem. Generates a concise Feishu Card 2.0 (purple header) + a full Chinese Markdown
+deep-dive report committed to `reports/blogs/YYYY-MM-DD-HHMM.md`, and persists seen URLs in
+`state/blogs.json`.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ MAX_SEEN_URLS = 500
 DEFAULT_LOOKBACK_DAYS = 45
 MAX_ARTICLE_CHARS = 16_000
 MAX_NEW_ARTICLES_PER_RUN = 5
+SKIP_PUSH_SENTINEL = "<<<SKIP_PUSH>>>"
 SITEMAP_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 BLOG_URL_DATE_RE = re.compile(r"/blog/(\d{4}-\d{2}-\d{2})-([^/?#]+?)/?$")
 
@@ -74,19 +77,7 @@ DEFAULT_BLOG_SOURCES: tuple[BlogSource, ...] = (
 
 BLOG_SOURCES_BY_KEY: dict[str, BlogSource] = {s.key: s for s in DEFAULT_BLOG_SOURCES}
 
-# Strict non-CUDA hardware patterns checked against blog URL slug, title, and description.
-NON_CUDA_BLOG_RE = re.compile(
-    r"(?i)(?:^|[\s\-_/:(\[,])(?:"
-    r"rocm|mi300x?|mi325x?|mi350x?|mi355x?|mi250x?|radeon|instinct|aiter|gfx9\d+|gfx12\d+|amd\b"
-    r"|ascend|vllm-ascend|atlas[\s\-]?950|atlas[\s\-]?800|cann\b|kunpeng|huawei\s+npu|\bnpu\b"
-    r"|intel\b|gaudi\d?|habana|\bxpu\b|xeon|oneapi|onednn|arc\s+gpu"
-    r"|google\s+tpu|cloud\s+tpu|vllm-tpu|tpu[\s\-]v\d|\btpu\b|ironwood"
-    r"|apple\s+silicon|\bmps\b|\bmlx\b"
-    r"|aws\s+neuron|\bneuron\b|trainium|inferentia|spyre|furiosa|tenstorrent|rebellions|\brbln\b"
-    r")(?:$|[\s\-_/:)\],.])"
-)
-
-# Pure community event/announcement/recap patterns (dropped unless strong inference-tech signal).
+# Pure community event/announcement/recap patterns (pre-filtered before fetching/LLM).
 NON_TECH_EVENT_RE = re.compile(
     r"(?i)(?:^|[\s\-_/:(\[,])(?:"
     r"summit[\s\-]recap|conference[\s\-]recap|meetup[\s\-]recap|hackathon|"
@@ -95,50 +86,57 @@ NON_TECH_EVENT_RE = re.compile(
     r")(?:$|[\s\-_/:)\],.])"
 )
 
-BLOG_SYSTEM_INSTRUCTION = """你是一位资深 AI 芯片与 CUDA 生态推理软件栈架构师，核心目标是**从 vLLM 与 SGLang / LMSYS 官方技术博客中提炼对我们芯片推理加速（CUDA 生态）最有借鉴价值的架构设计、算子优化、量化与系统工程实践**。
-请根据提供的最新官方技术博客全文，按「芯片推理加速参考价值」从高到低排序，并一次性输出两个版本：
-1. **精简速览版**（用于飞书紫色卡片群推送，一眼看清优先级、博客来源、适用模型、核心技术突破、量化性能收益与原文链接）
-2. **完整中文深度解读报告**（用于 GitHub Markdown 归档，供工程师点击链接深入学习架构细节、Benchmark 表格与芯片落地评估）
+BLOG_SYSTEM_INSTRUCTION = """你是一位资深 AI 芯片与 CUDA 生态推理软件栈架构师，核心目标是**从 vLLM 与 SGLang / LMSYS 官方技术博客中，不限原文实验硬件平台，精准提炼所有「可在 CUDA 生态及我们芯片推理加速中落地复用」的核心技术、架构设计与工程方法论**。
+请根据提供的最新官方技术博客全文，按「对 CUDA 生态推理加速的可迁移价值」从高到低排序，并一次性输出两个版本：
+1. **精简速览版**（用于飞书紫色卡片群推送，一眼看清优先级、博客来源、原文实测平台、适用模型、CUDA 可用核心技术、量化收益与原文链接）
+2. **完整中文深度解读报告**（用于 GitHub Markdown 归档，供工程师点击链接深入学习架构细节、Benchmark 表格与 CUDA 生态落地路径）
 
 ---
-### 【严格硬件范围红线 · 仅限 CUDA 生态与通用推理加速】
-- **忽略纯非 CUDA 硬件专文**：若某篇博客核心内容是 AMD ROCm (MI300X/MI355X/Radeon)、华为昇腾 Ascend (Atlas 950/CANN/NPU)、Intel Gaudi/XPU/CPU、Google TPU、AWS Trainium 等非 CUDA 硬件适配或纯会议活动回顾，请跳过不纳入正文（若全部文章均不符合，明确说明今日无 CUDA 生态高价值新博客即可）。
-- **重点提炼**：NVIDIA CUDA 生态（H20 / H100 / H200 / B200 / GB200 / Vera Rubin 等）与通用推理系统优化——包括但不限于：Attention/MoE/GEMM 底层算子、FP8/MXFP8/NVFP4/MXFP4 量化、投机解码（MTP/EAGLE/DFlash）、KV Cache/Paged/HiCache/Offload、PD 分离与专家并行（EP/EPLB/DeepEP）、RL Rollout 与推理一致性、长上下文/多模态/新架构 Day-0 加速、性能 Profiling 排障方法论等。
+### 【核心筛选与提炼口径 · 不限原文平台，聚焦 CUDA 生态可用技术】
+- **跨硬件平台广纳干货**：无论原文是在 NVIDIA GPU（H20/H100/H200/B200/GB200/Vera Rubin），还是在 AMD MI300X/MI355X、华为昇腾 Ascend/Atlas 950、Google TPU、Intel Gaudi/XPU 或 AWS 硬件上实测，**只要包含可迁移到 CUDA 生态的通用推理加速技术，就必须纳入解读**！
+  - 典型高价值可迁移技术：MoE 专家负载均衡（EPLB/路由调度）、PD 分离与多实例并行拓扑、KV Cache / Offload / 环形池 / Prefix Caching、投机解码（MTP/EAGLE/DFlash）、低比特量化算法与精度控制（FP8/MXFP8/NVFP4/MXFP4/INT4）、稀疏/线性注意力与分块算法、RL Rollout 数值对齐与增量权重同步、长上下文/多模态/新架构 Day-0 加速、分布式通信重叠与 Profiling 排障方法论等。
+- **剥离非 CUDA 专属实现，聚焦 CUDA 落地**：
+  - 自动略过原文中强绑定 CANN / AITER / ROCm / XLA / Pallas 专属驱动或私有指令集的琐碎适配细节；
+  - 重点提炼算法与系统架构本质，并明确给出**在 CUDA 生态（Triton / CUTLASS / FlashInfer / DeepGEMM / CUDA Graph / NCCL / vLLM & SGLang CUDA 后端）下如何借鉴或复现**；
+  - 务必**如实标注原文实测硬件平台**（如 `原文平台：Ascend Atlas 950`、`原文平台：AMD MI355X`、`原文平台：NVIDIA H200`），避免把非 CUDA 芯片的绝对吞吐误读为 NVIDIA GPU 数据，重点提炼其相对加速收益与通用设计原则。
+- **二次语义剔除规则**：
+  - 若某篇博客**完全**是纯非 CUDA 硬件驱动/编译器接入公告、纯商业合作软文或纯会议回顾，没有任何可迁移到 CUDA 生态的推理加速技术，请直接跳过该篇；
+  - 若本期**全部**输入文章均无任何 CUDA 生态可用技术价值，请**仅输出** `<<<SKIP_PUSH>>>`（不要输出任何其他内容）。
 
 ---
 ### 优先级分级标准
-- **P0（必读 · 核心系统/算子/量化端到端突破）**：给出完整架构设计或底层算子/量化方案，并有显著实测吞吐/延迟/显存收益、可直接指导芯片推理软件栈优化的深度工程文。
-- **P1（高价值借鉴 · 专项优化与最佳实践）**：针对特定模型/场景（如 MoE EPLB、PD 分离、RL Zero-Mismatch、Profiling 排障、特定 GPU 调优）的高质量工程实战。
-- **P2（趋势跟踪）**：版本路线图、生态集成或探索性新范式（如扩散 LLM、生成式检索等）。
+- **P0（必读 · 高价值可落地突破）**：给出完整系统架构、算子融合、量化、MoE/EPLB、PD 分离或投机解码方案，有显著实测收益，且核心方法可直接指导 CUDA 生态与自研芯片推理加速。
+- **P1（高价值借鉴 · 专项优化与最佳实践）**：针对特定模型/场景（如异构 RL 数值一致性、Profiling 排障、特定并行切分或通信重叠）的高质量工程实战，具备明确 CUDA 生态迁移价值。
+- **P2（趋势跟踪）**：版本路线图、探索性新范式（如扩散 LLM、生成式检索等）或部分思路可供参考的生态动态。
 
 ---
-### 严格输出格式（必须包含以下两组起止标记，不要输出最外层 ```markdown 围栏）
+### 严格输出格式（若有入选文章，必须包含以下两组起止标记，不要输出最外层 ```markdown 围栏；若全部无 CUDA 可用技术则只输出 `<<<SKIP_PUSH>>>`）
 
 <<<BRIEF_START>>>
 （本段直接渲染在飞书 Card JSON 2.0 Markdown 中，总字数控制在 **500~1100 中文字** 以内，清晰耐读！）
-- 开头用 1 句简短导语概括本次新发布的官方博客核心看点。
+- 开头用 1 句简短导语概括本次新发布的官方博客中对 **CUDA 生态推理加速** 最值得关注的技术看点。
 - 按优先级从高到低逐篇列出（编号 `1.` `2.` ...），每篇控制在 **4~5 行** 紧凑结构：
-  - 首行：优先级标签 `<text_tag color='red'>P0</text_tag>` / `<text_tag color='orange'>P1</text_tag>` / `<text_tag color='blue'>P2</text_tag>` + `**[vLLM 博客]**` 或 `**[SGLang/LMSYS 博客]**` + 精炼中文标题 + `[阅读原文](URL)` + `<text_tag color='turquoise'>适用：...</text_tag>`
-  - **核心优化**：2 条凝练要点，说清关键技术机制（算子/量化/调度/并行/通信/显存）以及为什么有效。
-  - **实测收益**：凡原文给出明确量化性能数据（吞吐、延迟、TTFT/TPOT、显存、加速比、一致性指标），**必须**用 `<font color='red'>**具体收益数据**</font>` 加粗标红呈现！切勿编造原文未给出的数字。
-  - **芯片借鉴**：一句话点出对自研芯片推理加速栈的可迁移方向。
+  - 首行：优先级标签 `<text_tag color='red'>P0</text_tag>` / `<text_tag color='orange'>P1</text_tag>` / `<text_tag color='blue'>P2</text_tag>` + `**[vLLM 博客]**` 或 `**[SGLang/LMSYS 博客]**` + 精炼中文标题 + `[阅读原文](URL)` + `<text_tag color='turquoise'>适用：...</text_tag>`（若原文非 NVIDIA 平台实测，在标题后用括号注明如 `（原文平台：Ascend / MI355X）`）
+  - **CUDA 可用技术**：2 条凝练要点，聚焦可迁移至 CUDA 生态的核心算法/调度/量化/并行/通信/显存机制（剥离非 CUDA 专属底层适配细节）。
+  - **实测收益**：凡原文给出明确量化性能数据（吞吐、延迟、TTFT/TPOT、显存、加速比、一致性指标），**必须**用 `<font color='red'>**具体收益数据**</font>` 加粗标红呈现，并注明其对应测试平台！切勿编造原文未给出的数字。
+  - **CUDA 落地建议**：一句话点出在 CUDA 生态及我们芯片推理加速栈上的直接复用或适配方向。
 - 不要在 BRIEF 段使用 Markdown 表格或除 `<font>` / `<text_tag>` 外的 HTML 标签。
 <<<BRIEF_END>>>
 
 <<<DETAIL_START>>>
-（本段保存为标准 GitHub Markdown 文件 `reports/blogs/YYYY-MM-DD.md`，**不要使用 `<font>` 或 `<text_tag>` 标签**，使用标准 Markdown 标题、加粗、列表与表格！）
-1. `# vLLM & SGLang 官方技术博客深度解读（YYYY-MM-DD）`
-2. `## 📚 本期博客总览`：Markdown 表格（列：排名 | 优先级 | 来源 | 文章标题与原文链接 | 发布日期 | 适用主流模型 | 核心性能收益）。
-3. `## 🔬 逐篇深度技术拆解`：按优先级顺序列出每篇博客，每篇包含：
-   - 元信息（原文链接、发布日期、适用主流模型家族）
+（本段保存为标准 GitHub Markdown 文件 `reports/blogs/YYYY-MM-DD-HHMM.md`，**不要使用 `<font>` 或 `<text_tag>` 标签**，使用标准 Markdown 标题、加粗、列表与表格！）
+1. `# vLLM & SGLang 官方技术博客深度解读 · CUDA 可用技术提炼（YYYY-MM-DD）`
+2. `## 📚 本期博客总览`：Markdown 表格（列：排名 | 优先级 | 来源 | 文章标题与原文链接 | 原文实测平台 | 适用主流模型 | 核心性能收益与 CUDA 可用亮点）。
+3. `## 🔬 逐篇深度技术拆解（聚焦 CUDA 生态可用技术）`：按优先级顺序列出每篇入选博客，每篇包含：
+   - 元信息（原文链接、发布日期、原文实测平台、适用主流模型家族）
    - **背景与核心瓶颈**
-   - **关键技术创新与实现原理**（分点详述算法、算子、量化精度、内存/通信布局、系统调度细节）
-   - **实测 Benchmark 数据汇总**（如有数据，整理成简洁 Markdown 表格或加粗列表，严格忠于原文）
-   - **自研芯片 CUDA 生态推理加速落地建议**（明确哪些可直接复用、哪些需做芯片特性适配或精度验证）
-4. `## 🧭 总结与行动建议`：2~3 条面向团队的可执行跟进建议。
+   - **CUDA 生态可用的核心技术与实现原理**（分点详述可迁移的算法、调度、量化、KV/显存管理、并行通信与排障设计，自动过滤纯非 CUDA 专属驱动细节）
+   - **实测 Benchmark 数据汇总**（如有数据，整理成简洁 Markdown 表格或加粗列表，明确注明测试硬件平台，严格忠于原文）
+   - **CUDA 生态与自研芯片推理加速落地路径**（明确哪些可直接复用、哪些需对应映射到 Triton/CUTLASS/FlashInfer/DeepGEMM/CUDA Graph/NCCL 等 CUDA 工具栈并做精度或性能验证）
+4. `## 🧭 总结与行动建议`：2~3 条面向团队的可执行 CUDA 加速跟进建议。
 <<<DETAIL_END>>>
 
-严禁编造任何原文链接、模型名或性能指标；所有数据必须严格忠实于输入的博客原文。
+严禁编造任何原文链接、模型名、硬件平台或性能指标；所有数据必须严格忠实于输入的博客原文。
 """
 
 
@@ -335,34 +333,25 @@ def parse_article_html(entry: BlogEntry, html_text: str, *, max_chars: int = MAX
     )
 
 
-def is_non_cuda_or_non_tech_blog(
+def is_non_tech_blog(
     *,
     slug: str,
     title: str = "",
     description: str = "",
 ) -> tuple[bool, str]:
-    """Return (should_skip, reason) for blogs outside the CUDA inference-optimization scope.
+    """Return (should_skip, reason) for purely non-technical community/event blog posts.
 
-    Checks slug, title, and meta description so passing benchmark comparisons in a CUDA article
-    body do not cause false positives.
+    Technical blogs from any hardware platform (NVIDIA, AMD, Ascend, TPU, Intel, etc.) are kept so
+    the summarizer can extract techniques usable or transferable to the CUDA ecosystem.
     """
-    primary_text = f"{slug} {title}"
     combined_text = f"{slug} {title} {description}"
-
-    if NON_CUDA_BLOG_RE.search(primary_text):
-        return True, "non-CUDA hardware focus (slug/title)"
-
-    # If description explicitly focuses on non-CUDA hardware and title doesn't name NVIDIA/CUDA/GPU
-    if NON_CUDA_BLOG_RE.search(description) and not re.search(
-        r"(?i)\b(cuda|nvidia|hopper|blackwell|h100|h200|h20|b200|gb200|gb300|rubin|nvlink|tensorrt)\b",
-        primary_text,
-    ):
-        return True, "non-CUDA hardware focus (description)"
-
     if NON_TECH_EVENT_RE.search(combined_text):
         return True, "non-technical event/recap announcement"
-
     return False, ""
+
+
+# Backwards-compatible alias
+is_non_cuda_or_non_tech_blog = is_non_tech_blog
 
 
 def load_blog_state(path: Path) -> dict[str, dict[str, Any]]:
@@ -410,10 +399,10 @@ def detect_new_blog_entries(
         prev_seen = set(prev_seen_list)
 
         if force_latest_per_source > 0:
-            # Pick latest N CUDA-eligible entries (pre-filtered by slug so preview is useful)
+            # Pick latest N technical entries (skipping only non-tech event recaps)
             picked = 0
             for entry in sorted_entries:
-                skip, _ = is_non_cuda_or_non_tech_blog(slug=entry.slug)
+                skip, _ = is_non_tech_blog(slug=entry.slug)
                 if skip:
                     continue
                 selected.append(entry)
@@ -501,7 +490,7 @@ def format_blogs_for_prompt(articles: list[BlogArticle], *, date_label: str) -> 
     """Serialize fetched blog articles into a structured prompt for Gemini."""
     lines: list[str] = [
         f"解读日期：{date_label}（北京时间）",
-        f"本次新发现 CUDA 生态相关官方博客共 {len(articles)} 篇：",
+        f"本次新发现官方技术博客共 {len(articles)} 篇（不限原文硬件平台，请聚焦提炼 CUDA 生态下可用的技术）：",
         "",
     ]
     for idx, art in enumerate(articles, start=1):
@@ -520,15 +509,15 @@ def format_blogs_for_prompt(articles: list[BlogArticle], *, date_label: str) -> 
 def build_fallback_blog_digest(articles: list[BlogArticle], *, date_label: str) -> DigestResult:
     """Deterministic rule-based blog summary when Gemini API is disabled or unavailable."""
     if not articles:
-        empty = f"### 📚 本期官方博客动态（{date_label}）\n- 今日暂无新增 CUDA 生态相关官方技术博客。"
+        empty = f"### 📚 本期官方博客动态（{date_label}）\n- 今日暂无新增官方技术博客。"
         return DigestResult(brief_md=empty, detail_md=empty, model_used="fallback")
 
     brief_lines: list[str] = [
-        f"今日检测到 **{len(articles)}** 篇 vLLM / SGLang 官方 CUDA 生态新博客（规则汇总模式）：",
+        f"今日检测到 **{len(articles)}** 篇 vLLM / SGLang 官方技术新博客（聚焦 CUDA 可用技术 · 规则汇总模式）：",
         "",
     ]
     detail_lines: list[str] = [
-        f"# vLLM & SGLang 官方技术博客深度解读（{date_label} · 规则汇总模式）",
+        f"# vLLM & SGLang 官方技术博客深度解读 · CUDA 可用技术提炼（{date_label} · 规则汇总模式）",
         "",
         "## 📚 本期博客总览",
         "",
@@ -578,7 +567,11 @@ def summarize_blogs(
     use_llm: bool = True,
     max_retries: int = 2,
 ) -> DigestResult:
-    """Summarize official blog articles into Feishu brief + GitHub Markdown deep dive."""
+    """Summarize official blog articles into Feishu brief + GitHub Markdown deep dive.
+
+    Returns an empty `DigestResult(brief_md="", detail_md="")` if Gemini determines none of the
+    articles contain techniques usable or transferable to the CUDA ecosystem (`<<<SKIP_PUSH>>>`).
+    """
     if not articles or not use_llm or not api_key:
         if articles and use_llm and not api_key:
             logger.warning("GEMINI_API_KEY not set; using rule-based blog summary.")
@@ -596,6 +589,10 @@ def summarize_blogs(
         max_retries_per_model=max_retries,
         context_label=f"official blog digest ({len(articles)} articles)",
     )
+    if SKIP_PUSH_SENTINEL in text and "<<<BRIEF_START>>>" not in text:
+        logger.info("Gemini returned %s; no CUDA-transferable techniques found.", SKIP_PUSH_SENTINEL)
+        return DigestResult(brief_md="", detail_md="", model_used=model_used)
+
     parsed = parse_dual_digest(text)
     return DigestResult(
         brief_md=parsed.brief_md,
@@ -622,13 +619,13 @@ def build_blog_card_spec(
 
     if len(articles) == 1:
         title = f"📚 官方技术博客解读 · {src_label} ({date_label})"
-        subtitle = f"新文速递（仅 CUDA 生态） · {articles[0].title[:55]}"
+        subtitle = f"新文速递（聚焦 CUDA 可用技术） · {articles[0].title[:55]}"
     else:
         title = f"📚 官方技术博客解读 · {src_label} ({date_label})"
-        subtitle = f"新增 {len(articles)} 篇 CUDA 生态官方技术博客深度提炼"
+        subtitle = f"新增 {len(articles)} 篇官方技术博客 · 聚焦 CUDA 生态可用技术提炼"
 
     footer = (
-        f"博客源：blog.vllm.ai · lmsys.org/blog  |  仅保留 CUDA 生态  |  "
+        f"博客源：blog.vllm.ai · lmsys.org/blog  |  不限原文平台 · 聚焦 CUDA 可用技术  |  "
         f"模型：{result.model_used or 'rule-based'}"
     )
     return {
@@ -636,7 +633,7 @@ def build_blog_card_spec(
         "subtitle": subtitle,
         "markdown_content": result.brief_md,
         "detail_url": detail_url,
-        "detail_link_label": "点击查看完整中文深度解读报告（含架构拆解、Benchmark 汇总与芯片落地评估） →",
+        "detail_link_label": "点击查看完整中文深度解读报告（含 CUDA 可用技术拆解、Benchmark 与落地路径） →",
         "footer_markdown": footer,
         "template": "purple",
     }
@@ -803,13 +800,16 @@ def run_blog_monitor(args: argparse.Namespace) -> int:
             logger.info("Initialized baseline blog state at %s", args.state_file)
         return 0
 
-    logger.info("Found %d new blog candidate(s); filtering for CUDA ecosystem...", len(candidate_entries))
+    logger.info(
+        "Found %d new blog candidate(s); filtering non-technical events and fetching articles...",
+        len(candidate_entries),
+    )
 
-    cuda_articles: list[BlogArticle] = []
+    tech_articles: list[BlogArticle] = []
     skipped_count = 0
     failed_urls: set[str] = set()
     for entry in candidate_entries:
-        skip_slug, reason = is_non_cuda_or_non_tech_blog(slug=entry.slug)
+        skip_slug, reason = is_non_tech_blog(slug=entry.slug)
         if skip_slug:
             skipped_count += 1
             logger.info("Skipping blog %s (%s)", entry.url, reason)
@@ -821,7 +821,7 @@ def run_blog_monitor(args: argparse.Namespace) -> int:
             logger.warning("Failed to fetch blog article %s: %s", entry.url, exc)
             continue
 
-        skip_full, reason_full = is_non_cuda_or_non_tech_blog(
+        skip_full, reason_full = is_non_tech_blog(
             slug=article.slug,
             title=article.title,
             description=article.description,
@@ -831,8 +831,8 @@ def run_blog_monitor(args: argparse.Namespace) -> int:
             logger.info("Skipping blog %s (%s)", article.url, reason_full)
             continue
 
-        cuda_articles.append(article)
-        if len(cuda_articles) >= MAX_NEW_ARTICLES_PER_RUN:
+        tech_articles.append(article)
+        if len(tech_articles) >= MAX_NEW_ARTICLES_PER_RUN:
             break
 
     if failed_urls:
@@ -840,12 +840,12 @@ def run_blog_monitor(args: argparse.Namespace) -> int:
             if isinstance(src_state, dict) and isinstance(src_state.get("seen_urls"), list):
                 src_state["seen_urls"] = [u for u in src_state["seen_urls"] if u not in failed_urls]
 
-    if not cuda_articles:
+    if not tech_articles:
         if failed_urls and skipped_count == 0:
             logger.error("All %d new blog candidate(s) failed to fetch.", len(failed_urls))
             return 1
         logger.info(
-            "All %d new blog candidate(s) were filtered out as non-CUDA/non-technical; skipping LLM & Feishu.",
+            "All %d new blog candidate(s) were filtered out as non-technical events; skipping LLM & Feishu.",
             skipped_count,
         )
         if not args.dry_run or args.update_state:
@@ -854,18 +854,27 @@ def run_blog_monitor(args: argparse.Namespace) -> int:
         return 0
 
     logger.info(
-        "Summarizing %d CUDA-relevant official blog post(s) (skipped %d non-CUDA/event posts).",
-        len(cuda_articles),
+        "Summarizing %d official technical blog post(s) for CUDA-usable techniques (skipped %d event posts).",
+        len(tech_articles),
         skipped_count,
     )
 
     result = summarize_blogs(
-        cuda_articles,
+        tech_articles,
         date_label=date_label,
         api_key=gemini_api_key,
         model=gemini_model,
         use_llm=not args.no_llm,
     )
+
+    if not result.brief_md.strip():
+        logger.info(
+            "No CUDA-transferable techniques identified by LLM; skipping report & Feishu push.",
+        )
+        if not args.dry_run or args.update_state:
+            save_blog_state(args.state_file, next_state)
+            logger.info("Updated %s with seen URLs.", args.state_file)
+        return 0
 
     if args.output_brief:
         args.output_brief.parent.mkdir(parents=True, exist_ok=True)
@@ -878,7 +887,7 @@ def run_blog_monitor(args: argparse.Namespace) -> int:
         logger.info("Saved blog detailed report to %s", args.output_detail)
 
     spec = build_blog_card_spec(
-        cuda_articles,
+        tech_articles,
         result,
         date_label=date_label,
         detail_url=args.report_url,

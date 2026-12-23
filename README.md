@@ -8,8 +8,8 @@
    - **仅当检测到新发版时**，向飞书群推送**橙色发版提醒卡片**（新旧版本对比、发布时间、Release Notes 摘要、性能数据标红、直达 Release Notes & 代码 Diff 链接），并更新 `state/releases.json` 防重复推送。
 2. **消息 3 · 官方技术博客监控与深度解读（紫色卡片，追踪 vLLM 与 SGLang/LMSYS 官方博客）**
    - 每小时增量监控 [vLLM Official Blog](https://blog.vllm.ai/) 与 [SGLang / LMSYS Blog](https://lmsys.org/blog/) 的 Sitemap，并通过 `state/blogs.json` 去重（**无新文时 0 次模型调用**）。
-   - **沿用 CUDA 生态过滤口径**：自动跳过纯非 CUDA 硬件合作文（如纯 AMD MI355X / Radeon、Ascend / Atlas 950、Intel、TPU、AWS Neuron 等专篇）与纯活动回顾，保留 CUDA 底层算子、量化、投机解码、MoE/EP、PD 分离、Profiling 排障等高价值技术博客。
-   - **有新 CUDA 博客即刻解读并推送**：先将完整中文深度解读归档至 `reports/blogs/YYYY-MM-DD-HHMM.md`（按小时时间戳防同日多篇覆盖），再推送**紫色精简卡片**（`P0/P1/P2`、`适用主流模型`、**加粗标红实测收益**、原文链接 + 深度报告链接）。
+   - **不限原文硬件平台，聚焦 CUDA 生态可用技术**：不再按原文硬件（如 Ascend/Atlas 950、AMD MI355X、TPU、Intel 等）硬过滤，只跳过纯会议/招聘活动回顾；由大模型自动剥离非 CUDA 专属底层驱动细节，重点提炼可迁移至 CUDA 生态的核心架构、算子/量化算法、MoE/EPLB、PD 分离、KV Cache 与系统调度方法并给出 CUDA 落地建议（若整篇均无 CUDA 可用技术则静默跳过不推送）。
+   - **有新文即刻解读并推送**：先将完整中文深度解读归档至 `reports/blogs/YYYY-MM-DD-HHMM.md`（按小时时间戳防同日多篇覆盖），再推送**紫色精简卡片**（`P0/P1/P2`、原文实测平台、`适用主流模型`、**加粗标红实测收益**、原文链接 + 深度报告链接）。
 
 ### 工作流 2：周一/三/五 PR 精选汇总（`.github/workflows/daily_digest.yml`，北京时间周一/三/五 10:30 执行）
 3. **消息 2 · CUDA 生态 PR 推理加速精选（蓝色卡片，同时追踪 `vllm` 与 `sglang`，仅总结 PR）**

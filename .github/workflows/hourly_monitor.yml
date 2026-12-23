@@ -4,7 +4,7 @@ on:
   schedule:
     # 每小时第 30 分钟检测一次（例如北京时间 00:30, 01:30, ..., 10:30, ..., 23:30）
     # - 消息 1（橙色卡片）：vLLM 最新 Release 发版监控（零大模型消耗，有新版即刻推送）
-    # - 消息 3（紫色卡片）：vLLM & SGLang/LMSYS 官方技术博客监控（无新文 0 消耗，有新 CUDA 博客即刻解读并推送）
+    # - 消息 3（紫色卡片）：vLLM & SGLang/LMSYS 官方技术博客监控（不限原文硬件平台，聚焦 CUDA 生态可用技术，有新文即刻解读并推送）
     - cron: '30 * * * *'
   workflow_dispatch:
     inputs:
@@ -24,7 +24,7 @@ on:
         default: false
         type: boolean
       force_blog_notify:
-        description: '强制解读每个官方博客最新 1 篇 CUDA 文章（用于测试博客卡片）'
+        description: '强制解读每个官方博客最新 1 篇技术文章（用于测试博客卡片）'
         required: false
         default: false
         type: boolean

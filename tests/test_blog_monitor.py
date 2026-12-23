@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 from datetime import date
+from unittest.mock import patch
 
 import pytest
 
 from digest.blog_monitor import (
     DEFAULT_BLOG_SOURCES,
+    SKIP_PUSH_SENTINEL,
     BlogArticle,
     BlogEntry,
     BlogSource,
     build_blog_card_spec,
     build_fallback_blog_digest,
     detect_new_blog_entries,
-    is_non_cuda_or_non_tech_blog,
+    is_non_tech_blog,
     parse_article_html,
     parse_sitemap_entries,
+    summarize_blogs,
 )
 from digest.feishu import FeishuPusher
 
@@ -96,22 +99,24 @@ def test_parse_article_html_extracts_clean_text() -> None:
 @pytest.mark.parametrize(
     ("slug", "title", "expected_skip"),
     [
+        # NVIDIA / hardware-agnostic technical blogs -> KEEP
         ("zero-mismatch-gb200-h200-deepseek-v41", "Toward Zero-Mismatch RL on Any Mix of NVIDIA GPUs", False),
         ("glm53-mxfp4-h200", "Efficient GLM-5.3-Flash-MXFP4 Serving on H200", False),
         ("cov-eplb-expert-load-balancing", "CoV-EPLB: Dynamic Expert Load Balancing for MoE", False),
         ("humming-sglang", "Humming: Fused Mixed-Precision Kernels in SGLang", False),
-        ("when-the-trace-blamed-all-reduce", "When the Trace Blamed All-Reduce", False),
-        ("vllm-ascend-eplb", "vLLM Ascend EPLB Optimization", True),
-        ("kimi-k31-pro-di-mi355x", "Serving Kimi on AMD Instinct MI355X", True),
-        ("zero-mismatch-gpu-atlas950-deepseek-v41", "Zero-Mismatch GPU + Atlas 950", True),
-        ("radeon-attention", "Radeon Attention on ROCm", True),
-        ("sglang-intel", "SGLang on Intel Gaudi and Xeon", True),
-        ("sglang-neuron-v0.1.0", "SGLang Neuron v0.1.0 Release", True),
+        # Cross-platform technical blogs (Ascend / AMD / Intel / Neuron) -> KEEP so CUDA-usable techniques are extracted
+        ("vllm-ascend-eplb", "vLLM Ascend EPLB Optimization", False),
+        ("kimi-k31-pro-di-mi355x", "Serving Kimi on AMD Instinct MI355X", False),
+        ("zero-mismatch-gpu-atlas950-deepseek-v41", "Zero-Mismatch GPU + Atlas 950", False),
+        ("sglang-intel", "SGLang on Intel Gaudi and Xeon", False),
+        # Purely non-technical community/event recaps -> SKIP
         ("sglang-summit-recap", "SGLang Summit 2026 Recap", True),
+        ("vllm-meetup-recap", "vLLM Community Meetup Recap", True),
+        ("we-are-hiring", "Join Our Team at vLLM", True),
     ],
 )
-def test_cuda_blog_filter(slug: str, title: str, expected_skip: bool) -> None:
-    skip, _ = is_non_cuda_or_non_tech_blog(slug=slug, title=title)
+def test_blog_event_filter_keeps_cross_platform_tech(slug: str, title: str, expected_skip: bool) -> None:
+    skip, _ = is_non_tech_blog(slug=slug, title=title)
     assert skip is expected_skip
 
 
@@ -151,22 +156,22 @@ def test_detect_new_blog_entries_baseline_and_incremental() -> None:
     assert brand_new.url in state2["vllm"]["seen_urls"]
 
 
-def test_detect_force_latest_skips_non_cuda_slugs() -> None:
+def test_detect_force_latest_skips_event_recaps_but_keeps_cross_platform_tech() -> None:
     src = BlogSource(key="vllm", name="vLLM 官方博客", sitemap_url="https://blog.vllm.ai/sitemap.xml")
     entries = [
+        BlogEntry(
+            source_key="vllm",
+            source_name=src.name,
+            url="https://vllm.ai/blog/2026-12-21-vllm-summit-recap",
+            slug="vllm-summit-recap",
+            published_date="2026-12-21",
+        ),
         BlogEntry(
             source_key="vllm",
             source_name=src.name,
             url="https://vllm.ai/blog/2026-12-20-vllm-ascend-eplb",
             slug="vllm-ascend-eplb",
             published_date="2026-12-20",
-        ),
-        BlogEntry(
-            source_key="vllm",
-            source_name=src.name,
-            url="https://vllm.ai/blog/2026-12-18-zero-mismatch-gb200-h200",
-            slug="zero-mismatch-gb200-h200",
-            published_date="2026-12-18",
         ),
     ]
     picked, _ = detect_new_blog_entries(
@@ -176,7 +181,28 @@ def test_detect_force_latest_skips_non_cuda_slugs() -> None:
         force_latest_per_source=1,
     )
     assert len(picked) == 1
-    assert picked[0].slug == "zero-mismatch-gb200-h200"
+    assert picked[0].slug == "vllm-ascend-eplb"
+
+
+def test_summarize_blogs_honors_skip_push_sentinel() -> None:
+    art = BlogArticle(
+        source_key="vllm",
+        source_name="vLLM 官方博客",
+        url="https://vllm.ai/blog/2026-12-22-vendor-driver-setup",
+        slug="vendor-driver-setup",
+        published_date="2026-12-22",
+        title="Vendor Driver Installation Guide",
+        description="Driver setup steps only.",
+        content_text="Run apt install vendor-driver.",
+    )
+    with patch(
+        "digest.gemini_models.generate_content_with_best_model",
+        return_value=(SKIP_PUSH_SENTINEL, "gemini-helium"),
+    ):
+        res = summarize_blogs([art], date_label="2026-12-22", api_key="fake-key", use_llm=True)
+    assert res.brief_md == ""
+    assert res.detail_md == ""
+    assert res.model_used == "gemini-helium"
 
 
 def test_fallback_blog_digest_and_purple_feishu_card() -> None:
@@ -198,10 +224,11 @@ def test_fallback_blog_digest_and_purple_feishu_card() -> None:
         [art],
         res,
         date_label="2026-12-21",
-        detail_url="https://github.com/Tarrei/llm-community-digest/blob/main/reports/blogs/2026-12-21.md",
+        detail_url="https://github.com/Tarrei/llm-community-digest/blob/main/reports/blogs/2026-12-21-1030.md",
     )
     assert spec["template"] == "purple"
-    assert "官方技术博客解读" in spec["title"]
+    assert "聚焦 CUDA 可用技术" in spec["subtitle"]
+    assert "不限原文平台" in spec["footer_markdown"]
 
     pusher = FeishuPusher("https://example.invalid/hook")
     cards = pusher.build_cards(
@@ -215,4 +242,4 @@ def test_fallback_blog_digest_and_purple_feishu_card() -> None:
     )
     assert len(cards) == 1
     assert cards[0]["card"]["header"]["template"] == "purple"
-    assert "中文深度解读报告" in cards[0]["card"]["body"]["elements"][2]["content"]
+    assert "CUDA 可用技术拆解" in cards[0]["card"]["body"]["elements"][2]["content"]
