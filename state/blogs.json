@@ -1,11 +1,11 @@
 {
   "sglang": {
-    "checked_at": "2026-12-23T19:17:23Z",
-    "latest_date": "2026-12-16",
-    "latest_url": "https://www.lmsys.org/blog/2026-12-16-glm53-mxfp4-h200",
+    "checked_at": "2026-12-23T23:50:47Z",
+    "latest_date": "2026-12-23",
+    "latest_url": "https://www.lmsys.org/blog/2026-12-23-deepseek-v41-flash-h200-1p1d",
     "seen_urls": [
+      "https://www.lmsys.org/blog/2026-12-23-deepseek-v41-flash-h200-1p1d",
       "https://www.lmsys.org/blog/2026-12-16-glm53-mxfp4-h200",
-      "https://www.lmsys.org/blog/2026-12-14-deepseek-v41-flash-h200-1p1d",
       "https://www.lmsys.org/blog/2026-12-11-sglang-generative-retrieval",
       "https://www.lmsys.org/blog/2026-12-08-qwen38-flash-next-mi355x",
       "https://www.lmsys.org/blog/2026-12-04-sglang-v1",
@@ -163,11 +163,12 @@
       "https://www.lmsys.org/blog/2023-05-25-leaderboard",
       "https://www.lmsys.org/blog/2023-05-10-leaderboard",
       "https://www.lmsys.org/blog/2023-05-03-arena",
-      "https://www.lmsys.org/blog/2023-03-30-vicuna"
+      "https://www.lmsys.org/blog/2023-03-30-vicuna",
+      "https://www.lmsys.org/blog/2026-12-14-deepseek-v41-flash-h200-1p1d"
     ]
   },
   "vllm": {
-    "checked_at": "2026-12-23T19:17:23Z",
+    "checked_at": "2026-12-23T23:50:47Z",
     "latest_date": "2026-12-23",
     "latest_url": "https://vllm.ai/blog/2026-12-23-glm54-day0",
     "seen_urls": [
