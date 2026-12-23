@@ -2,10 +2,11 @@ name: vLLM & SGLang Hourly Release & Blog Monitor (CUDA)
 
 on:
   schedule:
-    # 每小时第 30 分钟检测一次（例如北京时间 00:30, 01:30, ..., 10:30, ..., 23:30）
+    # 避开全球最拥堵的 :00 / :30 槽位，改为每小时第 41 分钟检测（例如北京时间 00:41, 01:41, ..., 10:41, ..., 23:41）
     # - 消息 1（橙色卡片）：vLLM 最新 Release 发版监控（零大模型消耗，有新版即刻推送）
     # - 消息 3（紫色卡片）：vLLM & SGLang/LMSYS 官方技术博客监控（不限原文硬件平台，聚焦 CUDA 生态可用技术，有新文即刻解读并推送）
-    - cron: '30 * * * *'
+    # - 防漏推巡检：若当天为周一/周三/周五且北京时间 >= 10:30 且 reports/YYYY-MM-DD.md 尚未生成，自动补跑消息 2（CUDA PR 精选）
+    - cron: '41 * * * *'
   workflow_dispatch:
     inputs:
       run_release_check:
@@ -47,7 +48,7 @@ on:
 permissions:
   contents: write
 
-# 与 PR 定时汇总工作流共享写入锁，避免同一分钟内并行 git push 冲突
+# 与 PR 定时汇总工作流共享写入锁，避免同一分钟内并行 git push 冲突或重复推送
 concurrency:
   group: repo-state-writer
   cancel-in-progress: false
@@ -55,7 +56,7 @@ concurrency:
 jobs:
   hourly-monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -69,11 +70,14 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Resolve Asia/Shanghai run metadata
+      - name: Resolve Asia/Shanghai run metadata & PR catch-up flag
         id: meta
         run: |
           REPORT_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
           REPORT_STAMP=$(TZ=Asia/Shanghai date +%Y-%m-%d-%H%M)
+          WEEKDAY=$(TZ=Asia/Shanghai date +%u)  # 1=Mon, 3=Wed, 5=Fri
+          HHMM=$(TZ=Asia/Shanghai date +%H%M)
+          PR_DETAIL_PATH="reports/${REPORT_DATE}.md"
 
           RUN_RELEASE="${{ inputs.run_release_check }}"
           if [ -z "$RUN_RELEASE" ]; then
@@ -85,13 +89,26 @@ jobs:
             RUN_BLOG="true"
           fi
 
+          # 防漏推巡检：仅在定时触发、周一/三/五且北京时间 >= 10:30、当天 PR 报告尚未生成时自动补跑
+          NEED_PR_CATCHUP="false"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ inputs.dry_run }}" != "true" ]; then
+            if [ "$WEEKDAY" = "1" ] || [ "$WEEKDAY" = "3" ] || [ "$WEEKDAY" = "5" ]; then
+              if [ "$((10#$HHMM))" -ge 1030 ] && [ ! -f "${PR_DETAIL_PATH}" ]; then
+                NEED_PR_CATCHUP="true"
+              fi
+            fi
+          fi
+
           echo "report_date=${REPORT_DATE}" >> "$GITHUB_OUTPUT"
           echo "report_stamp=${REPORT_STAMP}" >> "$GITHUB_OUTPUT"
           echo "run_release=${RUN_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "run_blog=${RUN_BLOG}" >> "$GITHUB_OUTPUT"
+          echo "need_pr_catchup=${NEED_PR_CATCHUP}" >> "$GITHUB_OUTPUT"
+          echo "pr_detail_path=${PR_DETAIL_PATH}" >> "$GITHUB_OUTPUT"
+          echo "pr_detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/${PR_DETAIL_PATH}" >> "$GITHUB_OUTPUT"
           echo "blog_detail_path=reports/blogs/${REPORT_STAMP}.md" >> "$GITHUB_OUTPUT"
           echo "blog_detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/blogs/${REPORT_STAMP}.md" >> "$GITHUB_OUTPUT"
-          echo "Timestamp=${REPORT_STAMP} (Asia/Shanghai), run_release=${RUN_RELEASE}, run_blog=${RUN_BLOG}"
+          echo "Timestamp=${REPORT_STAMP} (weekday=${WEEKDAY}), run_release=${RUN_RELEASE}, run_blog=${RUN_BLOG}, need_pr_catchup=${NEED_PR_CATCHUP}"
 
       # ==================== 消息 1：每小时发版监控（橙色卡片） ====================
       - name: Check latest releases and push Feishu alert (Message 1)
@@ -142,9 +159,30 @@ jobs:
           fi
           python -m digest.blog_monitor $ARGS
 
-      # 先统一提交状态文件与新博客中文深度报告，确保卡片链接立即可访问
-      - name: Persist monitor state and blog report to repository
-        if: inputs.dry_run != true && (steps.release_step.outcome == 'success' || steps.blog_step.outcome == 'success')
+      # ==================== 防漏推巡检：若周一/三/五 10:30 后主 PR 定时被 GitHub 跳过则自动补跑（消息 2 · 蓝色卡片） ====================
+      - name: Catch-up CUDA PR digest if Mon/Wed/Fri scheduled run was missed (Message 2)
+        id: pr_catchup_step
+        if: steps.meta.outputs.need_pr_catchup == 'true'
+        continue-on-error: true
+        env:
+          PYTHONPATH: src
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'auto' }}
+          TARGET_REPOS: ${{ vars.TARGET_REPOS || 'vllm-project/vllm,sgl-project/sglang' }}
+          LOOKBACK_HOURS: ${{ vars.LOOKBACK_HOURS || 'auto' }}
+          INCLUDE_RFC: 'false'
+          DIGEST_TIMEZONE: 'Asia/Shanghai'
+        run: |
+          if [ -f "output/blog_card_spec.json" ]; then
+            echo "Pacing 8s after blog digest before PR catch-up..."
+            sleep 8
+          fi
+          python -m digest.main --dry-run --output-brief output/pr_brief.md --output-detail "${{ steps.meta.outputs.pr_detail_path }}" --dump-card-spec output/pr_card_spec.json --dump-card-json output/pr_cards.json --report-url "${{ steps.meta.outputs.pr_detail_url }}"
+
+      # 先统一提交状态文件与新报告，确保飞书卡片中的报告链接立即可访问
+      - name: Persist monitor state and reports to repository
+        if: inputs.dry_run != true && (steps.release_step.outcome == 'success' || steps.blog_step.outcome == 'success' || steps.pr_catchup_step.outcome == 'success')
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -157,12 +195,15 @@ jobs:
           if [ "${{ steps.blog_step.outcome }}" = "success" ] && [ -f "${{ steps.meta.outputs.blog_detail_path }}" ]; then
             git add "${{ steps.meta.outputs.blog_detail_path }}"
           fi
+          if [ "${{ steps.pr_catchup_step.outcome }}" = "success" ] && [ -f "${{ steps.meta.outputs.pr_detail_path }}" ]; then
+            git add "${{ steps.meta.outputs.pr_detail_path }}"
+          fi
           if ! git diff --cached --quiet; then
             git commit -m "chore(hourly-monitor): update release/blog state & digest (${{ steps.meta.outputs.report_stamp }})"
             git pull --rebase origin main
             git push origin main
           else
-            echo "No new releases or official blog posts at ${{ steps.meta.outputs.report_stamp }}."
+            echo "No new releases, official blog posts, or PR catch-up at ${{ steps.meta.outputs.report_stamp }}."
           fi
 
       - name: Push official blog summary card to Feishu (Message 3)
@@ -175,7 +216,18 @@ jobs:
           if [ -f "output/blog_card_spec.json" ]; then
             python -m digest.blog_monitor --send-spec output/blog_card_spec.json
           else
-            echo "No new CUDA-relevant official blog posts to push."
+            echo "No new CUDA-usable official blog posts to push."
+          fi
+
+      - name: Push catch-up CUDA PR brief card to Feishu (Message 2)
+        if: steps.meta.outputs.need_pr_catchup == 'true' && steps.pr_catchup_step.outcome == 'success' && inputs.dry_run != true
+        env:
+          PYTHONPATH: src
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+        run: |
+          if [ -f "output/pr_card_spec.json" ]; then
+            python -m digest.main --send-spec output/pr_card_spec.json
           fi
 
       - name: Publish to GitHub Step Summary
@@ -183,23 +235,30 @@ jobs:
         run: |
           if [ -f "${{ steps.meta.outputs.blog_detail_path }}" ]; then
             cat "${{ steps.meta.outputs.blog_detail_path }}" >> "$GITHUB_STEP_SUMMARY"
-          elif [ -f "output/release_cards.json" ]; then
+          fi
+          if [ -f "${{ steps.meta.outputs.pr_detail_path }}" ] && [ "${{ steps.meta.outputs.need_pr_catchup }}" = "true" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "---" >> "$GITHUB_STEP_SUMMARY"
+            cat "${{ steps.meta.outputs.pr_detail_path }}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "output/release_cards.json" ]; then
             echo "Detected new release(s) at ${{ steps.meta.outputs.report_stamp }} (Asia/Shanghai)." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload artifacts when updates exist
-        if: always() && (hashFiles('output/blog_brief.md') != '' || hashFiles('output/release_cards.json') != '')
+        if: always() && (hashFiles('output/blog_brief.md') != '' || hashFiles('output/release_cards.json') != '' || hashFiles('output/pr_brief.md') != '')
         uses: actions/upload-artifact@v4
         with:
           name: hourly-monitor-${{ github.run_id }}
           path: |
             output/
             ${{ steps.meta.outputs.blog_detail_path }}
+            ${{ steps.meta.outputs.pr_detail_path }}
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Fail job if release or blog check failed
-        if: steps.release_step.outcome == 'failure' || steps.blog_step.outcome == 'failure'
+      - name: Fail job if any monitor step failed
+        if: steps.release_step.outcome == 'failure' || steps.blog_step.outcome == 'failure' || steps.pr_catchup_step.outcome == 'failure'
         run: |
-          echo "Hourly monitor failed (release=${{ steps.release_step.outcome }}, blog=${{ steps.blog_step.outcome }}); see logs above."
+          echo "Hourly monitor failed (release=${{ steps.release_step.outcome }}, blog=${{ steps.blog_step.outcome }}, pr_catchup=${{ steps.pr_catchup_step.outcome }}); see logs above."
           exit 1

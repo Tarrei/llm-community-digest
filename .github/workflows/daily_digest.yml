@@ -2,10 +2,14 @@ name: vLLM & SGLang CUDA PR Digest (Mon/Wed/Fri)
 
 on:
   schedule:
-    # UTC 02:30 (周一、周三、周五) = 北京时间 (Asia/Shanghai, UTC+8) 每周一、周三、周五 10:30
-    # - 消息 2（蓝色飞书卡片 + 完整深度报告链接）：vLLM & SGLang CUDA 生态 PR 推理加速精选（仅 PR）
-    #   自动无缝回溯：周一 72h（覆盖周五→周一）/ 周三 48h（周一→周三）/ 周五 48h（周三→周五）
-    - cron: '30 2 * * 1,3,5'
+    # 避开全球最拥堵的 :00 / :30 槽位，使用错峰分钟 + 多次幂等兜底，彻底防止 GitHub Actions 丢弃定时触发：
+    # - 17 2 * * 1,3,5 -> 北京时间周一/三/五 10:17（主触发）
+    # - 13 3 * * 1,3,5 -> 北京时间周一/三/五 11:13（兜底 1）
+    # - 19 4 * * 1,3,5 -> 北京时间周一/三/五 12:19（兜底 2）
+    # 说明：schedule 事件会自动检查 reports/YYYY-MM-DD.md 是否已存在；若当天已成功推送则直接跳过（零重复推送、零 API 消耗）
+    - cron: '17 2 * * 1,3,5'
+    - cron: '13 3 * * 1,3,5'
+    - cron: '19 4 * * 1,3,5'
   workflow_dispatch:
     inputs:
       lookback_hours:
@@ -13,6 +17,11 @@ on:
         required: false
         default: 'auto'
         type: string
+      skip_if_exists:
+        description: '若当天报告 reports/YYYY-MM-DD.md 已存在则跳过（避免重复推送）'
+        required: false
+        default: false
+        type: boolean
       dry_run:
         description: '仅试跑生成，不提交仓库文件也不推送到飞书'
         required: false
@@ -27,7 +36,7 @@ on:
 permissions:
   contents: write
 
-# 与每小时监控工作流共享写入锁，避免同一分钟内并行 git push 冲突
+# 与每小时监控工作流共享写入锁，避免同一分钟内并行 git push 冲突或重复推送
 concurrency:
   group: repo-state-writer
   cancel-in-progress: false
@@ -40,28 +49,42 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve Asia/Shanghai report metadata & idempotency guard
+        id: meta
+        run: |
+          REPORT_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          WEEKDAY=$(TZ=Asia/Shanghai date +%u)
+          DETAIL_PATH="reports/${REPORT_DATE}.md"
+
+          SHOULD_RUN="true"
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.skip_if_exists }}" = "true" ]; then
+            if [ -f "${DETAIL_PATH}" ]; then
+              echo "PR digest report ${DETAIL_PATH} already published today; skipping duplicate run."
+              SHOULD_RUN="false"
+            fi
+          fi
+
+          echo "report_date=${REPORT_DATE}" >> "$GITHUB_OUTPUT"
+          echo "weekday=${WEEKDAY}" >> "$GITHUB_OUTPUT"
+          echo "detail_path=${DETAIL_PATH}" >> "$GITHUB_OUTPUT"
+          echo "detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/${DETAIL_PATH}" >> "$GITHUB_OUTPUT"
+          echo "should_run=${SHOULD_RUN}" >> "$GITHUB_OUTPUT"
+          echo "Date=${REPORT_DATE} (weekday=${WEEKDAY}), event=${{ github.event_name }}, should_run=${SHOULD_RUN}"
+
       - name: Set up Python
+        if: steps.meta.outputs.should_run == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: 'pip'
 
       - name: Install dependencies
+        if: steps.meta.outputs.should_run == 'true'
         run: pip install -r requirements.txt
-
-      - name: Resolve Asia/Shanghai report metadata
-        id: meta
-        run: |
-          REPORT_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
-          WEEKDAY=$(TZ=Asia/Shanghai date +%u)
-          echo "report_date=${REPORT_DATE}" >> "$GITHUB_OUTPUT"
-          echo "weekday=${WEEKDAY}" >> "$GITHUB_OUTPUT"
-          echo "detail_path=reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
-          echo "detail_url=https://github.com/${GITHUB_REPOSITORY}/blob/main/reports/${REPORT_DATE}.md" >> "$GITHUB_OUTPUT"
-          echo "Date=${REPORT_DATE} (weekday=${WEEKDAY})"
 
       - name: Generate ranked CUDA PR brief & detailed report
         id: digest_step
+        if: steps.meta.outputs.should_run == 'true'
         env:
           PYTHONPATH: src
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -79,7 +102,7 @@ jobs:
           python -m digest.main $ARGS
 
       - name: Publish detailed PR report to repository
-        if: steps.digest_step.outcome == 'success' && inputs.dry_run != true
+        if: steps.meta.outputs.should_run == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -93,7 +116,7 @@ jobs:
           fi
 
       - name: Push concise CUDA PR brief card to Feishu (Message 2)
-        if: steps.digest_step.outcome == 'success' && inputs.dry_run != true
+        if: steps.meta.outputs.should_run == 'true' && steps.digest_step.outcome == 'success' && inputs.dry_run != true
         env:
           PYTHONPATH: src
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
@@ -101,14 +124,14 @@ jobs:
         run: python -m digest.main --send-spec output/card_spec.json
 
       - name: Publish to GitHub Step Summary
-        if: always() && hashFiles('reports/*.md') != ''
+        if: always() && steps.meta.outputs.should_run == 'true' && hashFiles('reports/*.md') != ''
         run: |
           if [ -f "${{ steps.meta.outputs.detail_path }}" ]; then
             cat "${{ steps.meta.outputs.detail_path }}" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload artifacts
-        if: always() && (hashFiles('output/*.md') != '' || hashFiles('output/*.json') != '')
+        if: always() && steps.meta.outputs.should_run == 'true' && (hashFiles('output/*.md') != '' || hashFiles('output/*.json') != '')
         uses: actions/upload-artifact@v4
         with:
           name: pr-digest-${{ github.run_id }}
