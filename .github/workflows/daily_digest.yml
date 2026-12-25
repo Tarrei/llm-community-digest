@@ -1,15 +1,8 @@
 name: vLLM & SGLang CUDA PR Digest (Mon/Wed/Fri)
 
 on:
-  schedule:
-    # 避开全球最拥堵的 :00 / :30 槽位，使用错峰分钟 + 多次幂等兜底，彻底防止 GitHub Actions 丢弃定时触发：
-    # - 17 2 * * 1,3,5 -> 北京时间周一/三/五 10:17（主触发）
-    # - 13 3 * * 1,3,5 -> 北京时间周一/三/五 11:13（兜底 1）
-    # - 19 4 * * 1,3,5 -> 北京时间周一/三/五 12:19（兜底 2）
-    # 说明：schedule 事件会自动检查 reports/YYYY-MM-DD.md 是否已存在；若当天已成功推送则直接跳过（零重复推送、零 API 消耗）
-    - cron: '17 2 * * 1,3,5'
-    - cron: '13 3 * * 1,3,5'
-    - cron: '19 4 * * 1,3,5'
+  # 定时调度已迁移至 Google Apps Script 触发器（见 scripts/google_apps_script_trigger.gs）
+  # 北京时间周一、周三、周五 10:15 准点通过 workflow_dispatch API 触发，彻底避免 GitHub Actions cron 丢单
   workflow_dispatch:
     inputs:
       lookback_hours:
@@ -36,7 +29,7 @@ on:
 permissions:
   contents: write
 
-# 与每小时监控工作流共享写入锁，避免同一分钟内并行 git push 冲突或重复推送
+# 与每小时监控工作流共享写入锁，避免同一分钟内并行 git push 冲突
 concurrency:
   group: repo-state-writer
   cancel-in-progress: false
@@ -57,7 +50,7 @@ jobs:
           DETAIL_PATH="reports/${REPORT_DATE}.md"
 
           SHOULD_RUN="true"
-          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.skip_if_exists }}" = "true" ]; then
+          if [ "${{ inputs.skip_if_exists }}" = "true" ]; then
             if [ -f "${DETAIL_PATH}" ]; then
               echo "PR digest report ${DETAIL_PATH} already published today; skipping duplicate run."
               SHOULD_RUN="false"
