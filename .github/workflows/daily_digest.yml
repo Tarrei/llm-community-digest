@@ -1,8 +1,11 @@
 name: vLLM & SGLang CUDA PR Digest (Mon/Wed/Fri)
 
 on:
-  # 定时调度已迁移至 Google Apps Script 触发器（见 scripts/google_apps_script_trigger.gs）
-  # 北京时间周一、周三、周五 10:15 准点通过 workflow_dispatch API 触发，彻底避免 GitHub Actions cron 丢单
+  # 主触发方式：Google Apps Script 定时触发器（见 scripts/google_apps_script_trigger.gs，北京时间周一/三/五 10:15）
+  # 保留幂等兜底 schedule：启用 GAS 前不断更；启用 GAS 后因检测到 reports/YYYY-MM-DD.md 已存在会 3 秒跳过，绝不重复推送
+  schedule:
+    - cron: '17 2 * * 1,3,5'
+    - cron: '13 3 * * 1,3,5'
   workflow_dispatch:
     inputs:
       lookback_hours:
@@ -50,7 +53,7 @@ jobs:
           DETAIL_PATH="reports/${REPORT_DATE}.md"
 
           SHOULD_RUN="true"
-          if [ "${{ inputs.skip_if_exists }}" = "true" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.skip_if_exists }}" = "true" ]; then
             if [ -f "${DETAIL_PATH}" ]; then
               echo "PR digest report ${DETAIL_PATH} already published today; skipping duplicate run."
               SHOULD_RUN="false"

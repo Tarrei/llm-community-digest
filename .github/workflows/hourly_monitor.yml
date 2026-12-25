@@ -1,8 +1,10 @@
 name: vLLM & SGLang Hourly Release & Blog Monitor (CUDA)
 
 on:
-  # 定时调度已迁移至 Google Apps Script 触发器（见 scripts/google_apps_script_trigger.gs）
-  # 每小时通过 workflow_dispatch API 准点触发，彻底避免 GitHub Actions cron 被限流成 4~7 小时才执行一次
+  # 主触发方式：Google Apps Script 每小时触发（见 scripts/google_apps_script_trigger.gs）
+  # 保留幂等兜底 schedule：由 state/releases.json 与 state/blogs.json 去重，启用 GAS 前不断更、启用后绝不重复推送
+  schedule:
+    - cron: '41 * * * *'
   workflow_dispatch:
     inputs:
       run_release_check:
