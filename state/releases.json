@@ -1,16 +1,17 @@
 {
   "vllm-project/vllm": {
-    "checked_at": "2026-12-21T08:53:00Z",
-    "latest_id": 473604175,
-    "latest_tag": "v0.35.0",
-    "name": "v0.35.0",
-    "published_at": "2026-12-08T11:07:57Z",
+    "checked_at": "2026-12-25T11:03:48Z",
+    "latest_id": 497182840,
+    "latest_tag": "v0.36.0",
+    "name": "v0.36.0",
+    "published_at": "2026-12-25T10:21:27Z",
     "seen_tags": [
+      "v0.36.0",
       "v0.35.0",
       "v0.34.0",
       "v0.32.0",
       "v0.31.0"
     ],
-    "url": "https://github.com/vllm-project/vllm/releases/tag/v0.35.0"
+    "url": "https://github.com/vllm-project/vllm/releases/tag/v0.36.0"
   }
 }
