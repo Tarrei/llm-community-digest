@@ -1,6 +1,6 @@
 {
   "sglang": {
-    "checked_at": "2026-12-23T23:50:47Z",
+    "checked_at": "2026-12-28T12:23:38Z",
     "latest_date": "2026-12-23",
     "latest_url": "https://www.lmsys.org/blog/2026-12-23-deepseek-v41-flash-h200-1p1d",
     "seen_urls": [
@@ -168,10 +168,11 @@
     ]
   },
   "vllm": {
-    "checked_at": "2026-12-23T23:50:47Z",
-    "latest_date": "2026-12-23",
-    "latest_url": "https://vllm.ai/blog/2026-12-23-glm54-day0",
+    "checked_at": "2026-12-28T12:23:38Z",
+    "latest_date": "2026-12-28",
+    "latest_url": "https://vllm.ai/blog/2026-12-28-vllm-ascend-hardware-plugin",
     "seen_urls": [
+      "https://vllm.ai/blog/2026-12-28-vllm-ascend-hardware-plugin",
       "https://vllm.ai/blog/2026-12-23-glm54-day0",
       "https://vllm.ai/blog/2026-12-22-ergo-activation-sparsity",
       "https://vllm.ai/blog/2026-12-21-vllm-sr-recipes",
