@@ -1,9 +1,10 @@
 {
   "sglang": {
-    "checked_at": "2026-12-28T12:23:38Z",
-    "latest_date": "2026-12-23",
-    "latest_url": "https://www.lmsys.org/blog/2026-12-23-deepseek-v41-flash-h200-1p1d",
+    "checked_at": "2026-12-28T22:57:26Z",
+    "latest_date": "2026-12-29",
+    "latest_url": "https://www.lmsys.org/blog/2026-12-29-magi-2-day0-support",
     "seen_urls": [
+      "https://www.lmsys.org/blog/2026-12-29-magi-2-day0-support",
       "https://www.lmsys.org/blog/2026-12-23-deepseek-v41-flash-h200-1p1d",
       "https://www.lmsys.org/blog/2026-12-16-glm53-mxfp4-h200",
       "https://www.lmsys.org/blog/2026-12-11-sglang-generative-retrieval",
@@ -168,10 +169,11 @@
     ]
   },
   "vllm": {
-    "checked_at": "2026-12-28T12:23:38Z",
-    "latest_date": "2026-12-28",
-    "latest_url": "https://vllm.ai/blog/2026-12-28-vllm-ascend-hardware-plugin",
+    "checked_at": "2026-12-28T22:57:26Z",
+    "latest_date": "2026-12-29",
+    "latest_url": "https://vllm.ai/blog/2026-12-29-magi2-day0",
     "seen_urls": [
+      "https://vllm.ai/blog/2026-12-29-magi2-day0",
       "https://vllm.ai/blog/2026-12-28-vllm-ascend-hardware-plugin",
       "https://vllm.ai/blog/2026-12-23-glm54-day0",
       "https://vllm.ai/blog/2026-12-22-ergo-activation-sparsity",
