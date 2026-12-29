@@ -1,6 +1,6 @@
 {
   "sglang": {
-    "checked_at": "2026-12-29T13:57:02Z",
+    "checked_at": "2026-12-29T21:31:29Z",
     "latest_date": "2026-12-29",
     "latest_url": "https://www.lmsys.org/blog/2026-12-29-magi-2-day0-support",
     "seen_urls": [
@@ -169,10 +169,11 @@
     ]
   },
   "vllm": {
-    "checked_at": "2026-12-29T13:57:02Z",
-    "latest_date": "2026-12-29",
-    "latest_url": "https://vllm.ai/blog/2026-12-29-vime-v0-4-0",
+    "checked_at": "2026-12-29T21:31:29Z",
+    "latest_date": "2026-12-30",
+    "latest_url": "https://vllm.ai/blog/2026-12-30-vllm-omni-torchtpu",
     "seen_urls": [
+      "https://vllm.ai/blog/2026-12-30-vllm-omni-torchtpu",
       "https://vllm.ai/blog/2026-12-29-vime-v0-4-0",
       "https://vllm.ai/blog/2026-12-29-minicpm-o-5-5",
       "https://vllm.ai/blog/2026-12-29-magi2-day0",
